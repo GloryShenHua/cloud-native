@@ -1,8 +1,4 @@
-# 云原生软件技术 Lab 2：场地预约系统 Kubernetes 工作负载编排实验报告
-
-实验沿用 Lab 1 项目仓库。源码、镜像构建配置和验收脚本随项目提交。[源码仓库](https://github.com/GloryShenHua/cloud-native) · [Kubernetes 部署说明](../k8s/README.md)
-
----
+# Lab 2：场地预约系统 Kubernetes 工作负载编排实验报告
 
 ## 1. 实验环境介绍
 
@@ -76,7 +72,7 @@ secret/booking-secret   Opaque   2      5m30s
 | 镜像 | API 和前端从当前源码构建，按 `linux/arm64` 保存并通过 `kind load image-archive` 导入两个节点，使用清单中的镜像标签。数据库、报告和巡检使用 `postgres:17-alpine` 与 `busybox:1.36` |
 | 访问 | 宿主机通过 `31080:80` 端口转发，从 kind 的 Docker 网络直接访问节点端口 `30080`。API 和数据库通过内部 Service 访问 |
 
-集群版本、节点与最终命名空间资源均有命令输出记录。[集成验证记录](lab2-integration-verification.txt)
+集群版本、节点与最终命名空间资源均有命令输出记录。[集成验证记录](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-integration-verification.txt)
 
 ---
 
@@ -84,57 +80,9 @@ secret/booking-secret   Opaque   2      5m30s
 
 ### 2.1 系统架构图
 
-系统所有组件统一部署在 `venue-booking` 命名空间下，结合各组件的无状态/有状态特征、持续服务/批处理/节点级特征，分别采用 `Deployment`、`StatefulSet`、`Job`、`CronJob` 和 `DaemonSet` 编排：
+场地预约服务、数据库、报告任务与节点巡检统一部署在 `venue-booking` 命名空间。浏览器通过前端的同源代理访问 API，报告 Job 通过数据库 Service 查询预约并保存结果。
 
-```mermaid
-flowchart TB
-    Browser["浏览器 / 外部测试客户端"]
-
-    subgraph K8s["Kubernetes 集群 (Namespace: venue-booking)"]
-        subgraph ConfigLayer["配置与密钥分离层"]
-            CM["ConfigMap: booking-config<br/>(DB_URL, DB_NAME, CORS, 日志格式)"]
-            REPORT_SQL["ConfigMap: venue-usage-report-sql<br/>报告 SQL"]
-            SEC["Secret: booking-secret<br/>(DB_USERNAME, DB_PASSWORD)"]
-        end
-
-        subgraph FrontendLayer["前端接入层 (无状态持续服务)"]
-            SVC_FE["Service: frontend<br/>(NodePort / 端口转发 -> 80)"]
-            DEP_FE["Deployment: frontend<br/>(Nginx + React SPA, /api 反向代理)"]
-        end
-
-        subgraph APILayer["业务 API 层 (无状态水平扩展)"]
-            SVC_API["Service: api (ClusterIP :8080)<br/>负载均衡分发"]
-            POD_API1["API Pod 副本 1<br/>(Spring Boot)"]
-            POD_API2["API Pod 副本 2<br/>(Spring Boot)"]
-        end
-
-        subgraph DataLayer["数据存储层 (有状态持久化)"]
-            SVC_DB["Service: database (ClusterIP :5432)<br/>仅集群内部访问"]
-            HEADLESS["Service: database-headless<br/>数据库 Pod 稳定 DNS"]
-            STS_DB["StatefulSet: database (Pod: database-0)<br/>(PostgreSQL 17)"]
-            PVC_DB[("PVC: database-data-database-0<br/>(默认 StorageClass，1Gi RWO)")]
-        end
-
-        subgraph WorkloadLayer["批处理与节点级运维工作负载"]
-            JOB["Job<br/>(手动或定时生成一份场地利用率报告)"]
-            CRON["CronJob: venue-usage-report-cron<br/>(定时自动汇总场地利用率)"]
-            DS["DaemonSet: node-api-healthcheck<br/>(每节点定期巡检 API 可达性)"]
-        end
-    end
-
-    Browser -->|"HTTP"| SVC_FE --> DEP_FE
-    DEP_FE -->|"http://api:8080/api/*"| SVC_API
-    DS -->|"每节点巡检 http://api:8080/actuator/health"| SVC_API
-    SVC_API --> POD_API1 & POD_API2
-    POD_API1 & POD_API2 -->|"JDBC (database:5432)"| SVC_DB --> STS_DB
-    CRON -->|"按计划创建"| JOB
-    JOB -->|"统计查询与结果写入 (database:5432)"| SVC_DB
-    HEADLESS -.->|"database-0.database-headless"| STS_DB
-    STS_DB ---|"挂载 /var/lib/postgresql/data"| PVC_DB
-    CM -.->|"注入非敏感环境变量"| POD_API1 & POD_API2 & STS_DB & JOB
-    SEC -.->|"注入数据库凭据"| POD_API1 & POD_API2 & STS_DB & JOB
-    REPORT_SQL -.->|"只读挂载"| JOB
-```
+![图 2-1 场地预约系统 Kubernetes 架构](diagrams/lab2-architecture.svg)
 
 ### 2.2 Kubernetes 资源清单与选型说明表
 
@@ -177,8 +125,8 @@ flowchart TB
 
 4. **`ConfigMap` 与 `Secret` 的内容边界与引用方式**
    - **内容边界**：
-     - `booking-config` 存放数据库地址、端口、服务端转发策略、CORS 和日志格式等非敏感设置。`venue-usage-report-sql` 由仓库内的 SQL 文件生成。[公共配置](../k8s/01-configmap.yaml)
-     - `Secret`（模板见 [`k8s/02-secret.example.yaml`](../k8s/02-secret.example.yaml)）专门存放**敏感凭据**：`DB_USERNAME` 与 `DB_PASSWORD`。真实的 `k8s/02-secret.yaml` 被列入 `.gitignore`，不进入版本控制。
+     - `booking-config` 存放数据库地址、端口、服务端转发策略、CORS 和日志格式等非敏感设置。`venue-usage-report-sql` 由仓库内的 SQL 文件生成。[公共配置](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/01-configmap.yaml)
+     - `Secret`（模板见 [`k8s/02-secret.example.yaml`](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/02-secret.example.yaml)）专门存放**敏感凭据**：`DB_USERNAME` 与 `DB_PASSWORD`。真实的 `k8s/02-secret.yaml` 被列入 `.gitignore`，不进入版本控制。
    - **引用方式**：
      - `database` Pod 用 `configMapKeyRef` 和 `secretKeyRef` 将配置映射到 PostgreSQL 所需的环境变量。
      - API 和报告 Job 使用 `envFrom` 注入 `booking-config` 与 `booking-secret`。报告 Pod 通过只读文件挂载统计 SQL。前端只接收 API 路由配置。
@@ -193,7 +141,7 @@ flowchart TB
 
 ### 3.1 数据库 `StatefulSet` + `PVC` Pod 重建持久化验证
 
-通过自动化验收脚本 [`k8s/scripts/verify-db-and-api.sh`](../k8s/scripts/verify-db-and-api.sh) 执行完整的“写入预约 $\rightarrow$ 删除 `database-0` Pod $\rightarrow$ 等待重建就绪 $\rightarrow$ 重新查询验证”流程：
+通过自动化验收脚本 [`k8s/scripts/verify-db-and-api.sh`](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/scripts/verify-db-and-api.sh) 执行完整的“写入预约 $\rightarrow$ 删除 `database-0` Pod $\rightarrow$ 等待重建就绪 $\rightarrow$ 重新查询验证”流程：
 
 ```text
 === 5. 验证数据库 Pod 重建后的数据持久化 (StatefulSet + PVC) ===
@@ -214,7 +162,7 @@ database-data-database-0   Bound    pvc-a08a482c-dfc1-47ab-81a2-2e06a67236b1   1
 重建后查询响应: {"id":3,"venueId":5,"organizer":"施钧凯-K8s验收","reservationDate":"2026-11-15","startTime":"09:00:00","endTime":"11:00:00","purpose":"StatefulSet+PVC重建持久化验证","status":"ACTIVE"}
 ```
 
-**验证结论**：`database-0` Pod 被删除后，新重建的 `database-0` Pod IP 从 `10.42.0.13` 变更为 `10.42.0.18`，但继续绑定同一个 PVC `database-data-database-0`（Volume `pvc-a08a482c-dfc1-47ab-81a2-2e06a67236b1`），且 API 通过 `database:5432` Service 无缝重连，之前创建的场地 `venueId=5` 与预约 `id=3` 逐字段完整保留。
+`database-0` Pod 重建后的 IP 为 `10.42.0.18`，继续绑定原 PVC `database-data-database-0`（Volume `pvc-a08a482c-dfc1-47ab-81a2-2e06a67236b1`）。数据库就绪后，API 通过 `database:5432` 恢复查询。预约 `id=3` 的查询响应与创建时逐字段一致，仍关联场地 `venueId=5`。
 
 ---
 
@@ -334,11 +282,11 @@ POST /api/reservations/1/cancel -> 200 {"id":1,...,"status":"CANCELLED"}
 
 此外，模拟浏览器携带 `Origin: http://127.0.0.1:30080` 的预检请求返回 `200` 且 `Access-Control-Allow-Origin` 正确，带 Origin 的 `POST /api/venues` 返回 `201`，说明通过 30080 端口访问时浏览器表单提交不会被 CORS 拦截。
 
-![图 3-1 前端场地列表（由 K8s frontend Pod 提供）](screenshots/lab2/01-venues.png)
+![图 3-1 前端场地列表，含新建的 5 号 K8s 联调会议室](screenshots/lab2/01-venues.png)
 
-![图 3-2 场地详情与创建预约表单](screenshots/lab2/02-venue-detail.png)
+![图 3-2 5 号场地详情、预约表单与近期预约](screenshots/lab2/02-venue-detail.png)
 
-![图 3-3 预约记录（含已取消与有效记录）](screenshots/lab2/03-reservations.png)
+![图 3-3 同一时段的 1 号预约已取消，重新创建的 2 号预约有效](screenshots/lab2/03-reservations.png)
 
 #### （3）节点巡检 `DaemonSet`
 
@@ -349,13 +297,13 @@ $ kubectl get daemonset node-api-healthcheck -n venue-booking
 NAME                   DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR
 node-api-healthcheck   1         1         1       1            1           <none>
 
-$ kubectl get pods -l app=node-api-healthcheck -o wide
+$ kubectl -n venue-booking get pods -l app=node-api-healthcheck -o wide
 NAME                         READY   STATUS    RESTARTS   AGE   IP            NODE
 node-api-healthcheck-xdl72   1/1     Running   0          3m41s   10.244.0.15   desktop-control-plane
 ```
 
 ```text
-$ kubectl logs -l app=node-api-healthcheck --tail=10 --prefix
+$ kubectl -n venue-booking logs -l app=node-api-healthcheck --tail=10 --prefix
 [pod/node-api-healthcheck-xdl72/healthcheck] [node=desktop-control-plane] [pod=node-api-healthcheck-xdl72] healthcheck started; target=http://api:8080/actuator/health
 [pod/node-api-healthcheck-xdl72/healthcheck] [node=desktop-control-plane] [pod=node-api-healthcheck-xdl72] 2026-11-07T08:48:47Z status=UP
 [pod/node-api-healthcheck-xdl72/healthcheck] [node=desktop-control-plane] [pod=node-api-healthcheck-xdl72] 2026-11-07T08:49:17Z status=UP
@@ -363,7 +311,7 @@ $ kubectl logs -l app=node-api-healthcheck --tail=10 --prefix
 
 **验证结论**：前端 `Deployment` 的 2 个副本均处于 `Running`，`frontend` `Service` 通过 `NodePort 30080` 暴露，`/healthz`、`/config.js`、`/api/venues` 和 SPA 首页均正常；业务接口经 Nginx 代理完成了场地查询、创建场地、创建预约、冲突校验、查询预约和取消预约的完整流程。`node-api-healthcheck` 在单节点集群的 `desiredNumberScheduled` 与 `numberReady` 均为 1，巡检日志持续输出节点名、Pod 名和 `status=UP`，满足“每个节点运行一个副本”的 DaemonSet 要求。
 
-完整命令输出见 [lab2-frontend-verification.txt](lab2-frontend-verification.txt) 与 [lab2-frontend-api-flow.txt](lab2-frontend-api-flow.txt)。
+完整命令输出见 [lab2-frontend-verification.txt](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-frontend-verification.txt) 与 [lab2-frontend-api-flow.txt](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-frontend-api-flow.txt)。
 
 ---
 
@@ -373,9 +321,9 @@ $ kubectl logs -l app=node-api-healthcheck --tail=10 --prefix
 
 API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时 Job 使用同一个 Pod 模板与 SQL，复用 `booking-config` 和 `booking-secret` 通过 `database:5432` 连接 PostgreSQL。每个成功的 Job 写入一条带 Job UID、名称、日期范围和生成时间的记录，各场地统计保存在 `venue_totals` 的 JSONB 数组中。执行开始、成功和失败可以通过 Kubernetes Job 状态及 Pod 日志追踪，成功结果可按 Job 名在 PostgreSQL 查询。
 
-日常运行安排在北京时间每天 02:00。`concurrencyPolicy: Forbid` 避免同一个 CronJob 的执行重叠。报告表以 Job UID 为主键，`ON CONFLICT DO NOTHING` 保证同一 Job 重试时保留首次成功写入的结果。手动和定时 Job 的 UID 各自独立，即使统计区间相同，也能分别按任务追踪报告快照。
+每天在北京时间 02:00 执行一次，汇总已结束的前一自然日。当前清单采用这一周期，实验可临时使用每分钟调度。`concurrencyPolicy: Forbid` 会在同一个 CronJob 的上一轮仍运行时跳过该次调度。报告表以 Job UID 为主键，`ON CONFLICT DO NOTHING` 保证同一 Job 重试时保留首次成功写入的结果。手动和定时 Job 使用各自的 UID，并行执行时分别保存报告，即使统计区间相同也可以按任务追踪结果。
 
-部署、手动触发和查询命令见 [Kubernetes 部署说明](../k8s/README.md#34-场地利用率报告)。
+部署、手动触发和查询命令见 [Kubernetes 部署说明](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/README.md#34-场地利用率报告)。
 
 **验证环境与数据。** 在本地单节点 kind 集群（Kubernetes `v1.35.0`，PostgreSQL 17）部署数据库和重新构建的 API 镜像。给同一个测试场地写入 11 月 6 日的一条 60 分钟有效预约、11 月 7 日的一条 30 分钟有效预约和一条 120 分钟已取消预约，以及 11 月 8 日的一条 120 分钟有效预约。其余 3 个场地没有预约。
 
@@ -403,6 +351,22 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
 
 手动和定时报告各展开为 5 个场地，2、3、5 号均为 0 次、0 秒。手动 Job 使用原 UID 重跑后返回 `INSERT 0 0`，报告仍只有 1 行。独立的每分钟 CronJob 在 16:38 自动创建定时 Job，正式调度仍为每天 02:00。重建 PostgreSQL Pod 后，两份造数报告的逐场地统计与重建前一致。
 
+以下为同一轮复测的 `kubectl get job` 与 PostgreSQL 输出节选。`CronJob/report-demo-1794299865-44873` 是自动生成的 Job 的所属资源，查询结果按用例列出报告行数。
+
+```text
+NAME                                    STATUS     COMPLETIONS   DURATION   AGE
+report-manual-1794299865-44873          Complete   1/1           3s         34s
+report-invalid-1794299865-44873         Failed     0/1           34s        34s
+report-demo-1794299865-44873-29904998   Complete   1/1           3s         19s
+
+CronJob/report-demo-1794299865-44873
+
+PostgreSQL 报告行数（用例|行数）
+manual|1
+invalid|0
+cron|1
+```
+
 ### 3.5 最终清单的集成验证
 
 在 §1.3 的同一个双节点集群运行三个验收脚本。先部署旧版 StatefulSet 和 API，写入一条预约，再按部署说明升级数据库编排与 API 镜像。其后部署前端、节点巡检和报告任务，用同一命名空间的实际资源与数据进行验证。
@@ -421,7 +385,7 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
 
 保存本次输出后，在专用集群中重建测试命名空间，按 README 从空环境部署。三个初始场地的空预约报告为 3 个场地、0 次预约、累计 0 秒。随后从 kind 的 Docker 网络直接访问工作节点 `172.24.0.2:30080`，带 `Origin` 跑完同一套场地和预约用例。
 
-命令、Job 条件、数据库查询与节点日志见 [集成验证记录](lab2-integration-verification.txt)。
+命令、Job 条件、数据库查询与节点日志见 [集成验证记录](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-integration-verification.txt)。
 
 ---
 
@@ -454,3 +418,5 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
    - 复验用本地端口 `31080` 访问前端，页面和 GET 可用，但带同源 `Origin` 的 POST 被拒绝。Nginx 需要保留请求的完整 `Host`，而 Kubernetes 下 Spring Boot 默认的转发处理会依据 `X-Forwarded-Proto` 重置 Tomcat 的请求端口。[Nginx 请求头转发](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header) · [Spring Boot 转发策略](https://docs.spring.io/spring-boot/3.5/how-to/webserver.html#howto.webserver.use-behind-a-proxy-server) · [Tomcat Remote IP Valve](https://tomcat.apache.org/tomcat-10.1-doc/config/valve.html#Remote_IP_Valve)
    - Nginx 改为传递 `$http_host`，HTTP 实验清单显式设置 `SERVER_FORWARD_HEADERS_STRATEGY=none`。再次通过 `31080` 运行带浏览器 `Origin` 的完整预约流程，表单提交通过。
 
+## 5. 备注
+[源码仓库](https://github.com/GloryShenHua/cloud-native) · [Kubernetes 部署说明](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/README.md)

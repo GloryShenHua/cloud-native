@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="684" viewBox="0 0 1040 684" role="img" aria-labelledby="title description">
+  <title id="title">场地预约系统 Kubernetes 架构</title>
+  <desc id="description">浏览器通过前端访问 API。API 与报告 Job 共享 PostgreSQL 数据库，数据库挂载 PVC。CronJob 创建报告 Job，DaemonSet 在每个节点巡检 API。配置与数据库凭据由 ConfigMap 和 Secret 提供。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#49667e"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #132c42; }
+    .title { font-size: 22px; font-weight: 700; }
+    .detail { font-size: 20px; fill: #314f65; }
+    .edge-label { font-size: 17px; fill: #3e5c72; }
+    .flow { fill: none; stroke: #49667e; stroke-width: 2.5; marker-end: url(#arrow); }
+    .card { stroke-width: 1.5; }
+  </style>
+
+  <rect x="2" y="91" width="1036" height="591" rx="16" fill="#f8fafc" stroke="#aebfce" stroke-width="2"/>
+  <text x="31" y="122" class="title">Kubernetes · venue-booking</text>
+
+  <rect class="card" x="30" y="8" width="522" height="48" rx="9" fill="#eef3f8" stroke="#aebfce"/>
+  <text x="51" y="39" class="title">浏览器 / 外部客户端</text>
+  <path class="flow" d="M431 56 V138"/>
+  <text x="446" y="78" class="edge-label">HTTP</text>
+
+  <g class="card" fill="#eaf3fb" stroke="#96b7d3">
+    <rect x="30" y="139" width="522" height="83" rx="10"/>
+    <rect x="30" y="264" width="522" height="83" rx="10"/>
+  </g>
+  <text x="51" y="172" class="title">Service frontend · NodePort 30080</text>
+  <text x="51" y="200" class="detail">Deployment frontend · Nginx + React · 2 副本</text>
+  <path class="flow" d="M291 222 V263"/>
+  <text x="307" y="248" class="edge-label">/api 反向代理</text>
+  <text x="51" y="297" class="title">Service api · ClusterIP 8080</text>
+  <text x="51" y="325" class="detail">Deployment api · Spring Boot · 2 副本</text>
+
+  <g class="card" fill="#e8f5ef" stroke="#8fbea9">
+    <rect x="30" y="389" width="522" height="83" rx="10"/>
+    <rect x="30" y="514" width="522" height="62" rx="10"/>
+    <rect x="614" y="489" width="394" height="87" rx="10"/>
+  </g>
+  <path class="flow" d="M291 347 V388"/>
+  <text x="307" y="373" class="edge-label">JDBC</text>
+  <text x="51" y="422" class="title">Service database · ClusterIP 5432</text>
+  <text x="51" y="450" class="detail">StatefulSet database · PostgreSQL 17 · 1 副本</text>
+  <path class="flow" d="M291 472 V513"/>
+  <text x="306" y="498" class="edge-label">挂载</text>
+  <text x="51" y="540" class="title">PVC database-data-database-0</text>
+  <text x="51" y="564" class="detail">1 GiB · RWO · /var/lib/postgresql/data</text>
+  <text x="634" y="515" class="title">Headless Service</text>
+  <text x="634" y="541" class="detail">database-headless</text>
+  <text x="634" y="563" class="edge-label">Pod DNS · database-0.database-headless</text>
+  <path class="flow" d="M614 537 H577 V454 H553" stroke-dasharray="5 4"/>
+
+  <g class="card" fill="#f1eefb" stroke="#b6aad4">
+    <rect x="614" y="139" width="394" height="83" rx="10"/>
+    <rect x="614" y="264" width="394" height="62" rx="10"/>
+    <rect x="614" y="367" width="394" height="105" rx="10"/>
+  </g>
+  <text x="634" y="172" class="title">DaemonSet node-api-healthcheck</text>
+  <text x="634" y="200" class="detail">每节点巡检 /actuator/health</text>
+  <path class="flow" d="M614 180 H578 V294 H553"/>
+  <text x="634" y="290" class="title">CronJob</text>
+  <text x="634" y="314" class="detail">venue-usage-report-cron · 每天 02:00</text>
+  <path class="flow" d="M811 326 V366"/>
+  <text x="827" y="351" class="edge-label">按计划创建</text>
+  <text x="634" y="400" class="title">Job · 场地利用率报告</text>
+  <text x="634" y="428" class="detail">也可手动触发一次性统计</text>
+  <text x="634" y="452" class="detail">读取预约并写入报告</text>
+  <path class="flow" d="M614 417 H553"/>
+  <text x="565" y="407" class="edge-label">SQL</text>
+
+  <rect class="card" x="30" y="598" width="978" height="62" rx="10" fill="#eef3f8" stroke="#aebfce"/>
+  <text x="51" y="624" class="detail">ConfigMap booking-config + Secret booking-secret → API、数据库、报告 Job</text>
+  <text x="51" y="648" class="detail">ConfigMap venue-usage-report-sql → 报告 Job（只读挂载）</text>
+</svg>
