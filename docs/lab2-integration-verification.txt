@@ -1,4 +1,4 @@
-2026-11-08 双节点 kind 集成验证（命令输出节选，Job 日志中的 Z 表示 UTC）
+双节点 kind 集成验证（命令输出节选，Job 日志中的 Z 表示 UTC）
 Client Version: v1.36.1
 Kustomize Version: v5.8.1
 Server Version: v1.35.0

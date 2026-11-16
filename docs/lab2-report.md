@@ -191,7 +191,7 @@ flowchart TB
 
 ## 3. 系统使用报告与工作负载验证结果
 
-### 3.1 数据库 `StatefulSet` + `PVC` Pod 重建持久化验证（施钧凯）
+### 3.1 数据库 `StatefulSet` + `PVC` Pod 重建持久化验证
 
 通过自动化验收脚本 [`k8s/scripts/verify-db-and-api.sh`](../k8s/scripts/verify-db-and-api.sh) 执行完整的“写入预约 $\rightarrow$ 删除 `database-0` Pod $\rightarrow$ 等待重建就绪 $\rightarrow$ 重新查询验证”流程：
 
@@ -218,7 +218,7 @@ database-data-database-0   Bound    pvc-a08a482c-dfc1-47ab-81a2-2e06a67236b1   1
 
 ---
 
-### 3.2 后端 API 多副本（`replicas: 2`）负载均衡与并发冲突压测（施钧凯）
+### 3.2 后端 API 多副本（`replicas: 2`）负载均衡与并发冲突压测
 
 我们在 `ConfigMap`（`booking-config`）中将日志格式配置为包含容器主机名（即 Pod 名称）：`[pod=${HOSTNAME}]`，并开启 `LOGGING_LEVEL_WEB: "DEBUG"`。此时 `api` Service 后端挂载了两个 Pod 端点：
 - `pod/api-c88587c5f-2jsx8`（`10.42.0.16:8080`）
@@ -279,7 +279,7 @@ database-data-database-0   Bound    pvc-a08a482c-dfc1-47ab-81a2-2e06a67236b1   1
 
 ---
 
-### 3.3 前端业务流程与节点巡检 `DaemonSet` 验证结果（刘和鑫）
+### 3.3 前端业务流程与节点巡检 `DaemonSet` 验证结果
 
 本阶段在 Docker Desktop Kubernetes `v1.36.1` 的单节点 `desktop-control-plane` 上验证。宿主机通过 `kubectl port-forward` 访问前端。最终版的双节点巡检与非默认端口复验见 §3.5。
 
@@ -367,11 +367,11 @@ $ kubectl logs -l app=node-api-healthcheck --tail=10 --prefix
 
 ---
 
-### 3.4 一次性报告 `Job` 与定时报告 `CronJob` 验证（徐润杰）
+### 3.4 一次性报告 `Job` 与定时报告 `CronJob` 验证
 
 报告以 `reservation_date` 为统计日期，起止日期均计入。统计从场地表出发，关联日期范围内状态为 `ACTIVE` 的预约，计算每个场地的预约次数和起止时间差之和，累计时长以秒保存。零预约的场地显示为 0 次、0 秒。手动任务由脚本接收日期范围，定时任务默认统计北京时间前一个自然日。
 
-API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时 Job 使用同一个 Pod 模板与 SQL，复用 `booking-config` 和 `booking-secret` 通过 `database:5432` 连接 PostgreSQL。每次任务写入一条带 Job UID、名称、日期范围和生成时间的记录，各场地统计保存在 `venue_totals` 的 JSONB 数组中。执行开始、成功和失败可以通过 Kubernetes Job 状态及 Pod 日志追踪，成功结果可按 Job 名在 PostgreSQL 查询。
+API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时 Job 使用同一个 Pod 模板与 SQL，复用 `booking-config` 和 `booking-secret` 通过 `database:5432` 连接 PostgreSQL。每个成功的 Job 写入一条带 Job UID、名称、日期范围和生成时间的记录，各场地统计保存在 `venue_totals` 的 JSONB 数组中。执行开始、成功和失败可以通过 Kubernetes Job 状态及 Pod 日志追踪，成功结果可按 Job 名在 PostgreSQL 查询。
 
 日常运行安排在北京时间每天 02:00。`concurrencyPolicy: Forbid` 避免同一个 CronJob 的执行重叠。报告表以 Job UID 为主键，`ON CONFLICT DO NOTHING` 保证同一 Job 重试时保留首次成功写入的结果。手动和定时 Job 的 UID 各自独立，即使统计区间相同，也能分别按任务追踪报告快照。
 
@@ -379,17 +379,33 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
 
 **验证环境与数据。** 在本地单节点 kind 集群（Kubernetes `v1.35.0`，PostgreSQL 17）部署数据库和重新构建的 API 镜像。给同一个测试场地写入 11 月 6 日的一条 60 分钟有效预约、11 月 7 日的一条 30 分钟有效预约和一条 120 分钟已取消预约，以及 11 月 8 日的一条 120 分钟有效预约。其余 3 个场地没有预约。
 
-| 实际 Job 名称 | 开始时间（北京时间） | Kubernetes 终态 | PostgreSQL 查询结果 |
-|---|---|---|---|
-| `venue-usage-report-manual` | 2026-11-08 11:50:50 | `Complete`，11:50:53 完成 | 11 月 6 日至 7 日。测试场地 2 次，5400 秒。其余 3 个场地均为 0 次、0 秒 |
-| `venue-usage-report-invalid` | 2026-11-08 11:50:50 | `Failed`，日志显示 `valid_venue_usage_report_dates` 约束拒绝反向日期范围 | 0 条报告记录 |
-| `venue-usage-report-cron-29901831` | 2026-11-08 11:51:00 | `Complete`，11:51:02 完成 | 11 月 7 日。测试场地 1 次，1800 秒。其余 3 个场地均为 0 次、0 秒 |
+| 实际 Job 名称 | 用例 | 开始时间（北京时间）与终态 | PostgreSQL 报告行数 | 场地统计 |
+|---|---|---|---:|---|
+| `venue-usage-report-manual` | 手动触发，传入 11 月 6 日至 7 日 | 2026-11-08 11:50:50 开始，11:50:53 `Complete` | 1 | 测试场地 2 次、5400 秒。其余 3 个场地均为 0 次、0 秒 |
+| `venue-usage-report-invalid` | 手动传入反向日期，验证错误处理 | 2026-11-08 11:50:50 开始，因 `valid_venue_usage_report_dates` 约束而 `Failed` | 0 | 未生成报告，符合失败用例预期 |
+| `venue-usage-report-cron-29901831` | CronJob 控制器自动触发，统计北京时间前一日 11 月 7 日 | 2026-11-08 11:51:00 开始，11:51:02 `Complete` | 1 | 测试场地 1 次、1800 秒。其余 3 个场地均为 0 次、0 秒 |
+
+前两个名称由启动脚本的调用者指定。第三个名称由控制器用 CronJob 名和计划触发时间生成。成功的 Job 在 `venue_usage_reports` 保存一条报告，`venue_totals` 包含每个场地的统计。零预约场地在报告中显示为 0 次、0 秒。查询某个 Job 时，使用当次集群里实际运行的名称。[Kubernetes v1.35 Job 命名逻辑](https://github.com/kubernetes/kubernetes/blob/v1.35.0/pkg/controller/cronjob/cronjob_controllerv2.go#L626-L628)
 
 把 CronJob 临时改为 `* * * * *` 后，自动生成的 Job 的 `ownerReferences` 为 `CronJob/venue-usage-report-cron`。结束后恢复 `0 2 * * *`。用手动 Job 的同一 UID 重跑 SQL 得到 `INSERT 0 0`，查询仍只有一份报告，生成时间也与首次写入一致。
 
+#### 复测
+
+在独立的单节点 kind 集群（Kubernetes `v1.35.0`、PostgreSQL 17）重新部署，确认 Flyway 已执行 V1 至 V3。先在只有三个初始场地、没有预约的数据库中触发 `report-empty-data`。Job 成功后，报告表保存 1 行，展开得到 3 个场地，均为 0 次、0 秒。
+
+随后在该集群构造数据。1 号场地在 11 月 9 日有一条 45 分钟有效预约。4 号场地在 11 月 8 日有一条 60 分钟有效预约，11 月 9 日有一条 30 分钟有效预约和一条 120 分钟已取消预约，11 月 10 日有一条超出测试区间的 30 分钟有效预约。2、3、5 号场地没有预约。
+
+| 复测 Job | 统计区间（北京时间） | 终态 | PostgreSQL 报告行数 | PostgreSQL 展开后的非零统计 |
+|---|---|---|---:|---|
+| `report-manual-1794299865-44873` | 11 月 8 日至 9 日 | 16:37:48 `Complete` | 1 | 1 号场地 1 次、2700 秒，4 号场地 2 次、5400 秒 |
+| `report-invalid-1794299865-44873` | 11 月 9 日至 8 日 | `Failed` | 0 | 反向区间被 `valid_venue_usage_report_dates` 拒绝 |
+| `report-demo-1794299865-44873-29904998` | 11 月 9 日 | 16:38:03 `Complete` | 1 | 1 号场地 1 次、2700 秒，4 号场地 1 次、1800 秒 |
+
+手动和定时报告各展开为 5 个场地，2、3、5 号均为 0 次、0 秒。手动 Job 使用原 UID 重跑后返回 `INSERT 0 0`，报告仍只有 1 行。独立的每分钟 CronJob 在 16:38 自动创建定时 Job，正式调度仍为每天 02:00。重建 PostgreSQL Pod 后，两份造数报告的逐场地统计与重建前一致。
+
 ### 3.5 最终清单的集成验证
 
-2026 年 11 月 8 日在 §1.3 的同一个双节点集群运行三个验收脚本。先部署旧版 StatefulSet 和 API，写入一条预约，再按部署说明升级数据库编排与 API 镜像。其后部署前端、节点巡检和报告任务，用同一命名空间的实际资源与数据进行验证。
+在 §1.3 的同一个双节点集群运行三个验收脚本。先部署旧版 StatefulSet 和 API，写入一条预约，再按部署说明升级数据库编排与 API 镜像。其后部署前端、节点巡检和报告任务，用同一命名空间的实际资源与数据进行验证。
 
 | 验证项 | 实际结果 |
 |---|---|
@@ -438,6 +454,3 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
    - 复验用本地端口 `31080` 访问前端，页面和 GET 可用，但带同源 `Origin` 的 POST 被拒绝。Nginx 需要保留请求的完整 `Host`，而 Kubernetes 下 Spring Boot 默认的转发处理会依据 `X-Forwarded-Proto` 重置 Tomcat 的请求端口。[Nginx 请求头转发](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header) · [Spring Boot 转发策略](https://docs.spring.io/spring-boot/3.5/how-to/webserver.html#howto.webserver.use-behind-a-proxy-server) · [Tomcat Remote IP Valve](https://tomcat.apache.org/tomcat-10.1-doc/config/valve.html#Remote_IP_Valve)
    - Nginx 改为传递 `$http_host`，HTTP 实验清单显式设置 `SERVER_FORWARD_HEADERS_STRATEGY=none`。再次通过 `31080` 运行带浏览器 `Origin` 的完整预约流程，表单提交通过。
 
-## 5. 提交信息
-
-提交截止日期为 **2026 年 11 月 23 日**。每组在 eLearning 提交一份实验报告和源码或仓库链接。[源码仓库](https://github.com/GloryShenHua/cloud-native)

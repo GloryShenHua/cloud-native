@@ -25,25 +25,25 @@ Colima 使用 Docker 运行时时，清单通过 `imagePullPolicy: IfNotPresent`
 
 ## 二、目录结构与资源划分
 
-所有资源统一部署在独立命名空间 `venue-booking` 中，按序号拆分文件以便小组成员协作：
+所有资源统一部署在独立命名空间 `venue-booking` 中，按序号拆分文件：
 
 ```text
 k8s/
-├── 00-namespace.yaml        # 施钧凯：命名空间 venue-booking
-├── 01-configmap.yaml        # 施钧凯：非敏感配置 booking-config（DB_URL、端口、CORS、Web请求日志格式）
-├── 02-secret.example.yaml   # 施钧凯：敏感凭据模板 booking-secret（DB_USERNAME、DB_PASSWORD 示例值）
-├── 10-database.yaml         # 施钧凯：PostgreSQL StatefulSet、1Gi PVC、ClusterIP 与 Headless Service
-├── 20-api.yaml              # 施钧凯：后端 API Deployment (2副本) + ClusterIP Service
-├── 30-frontend.yaml         # 刘和鑫：前端 Deployment (2副本) + NodePort Service (30080)
-├── 40-daemonset.yaml        # 刘和鑫：节点巡检 DaemonSet node-api-healthcheck
-├── 50-venue-usage-report.yaml # 徐润杰：场地利用率报告 CronJob 和共享 Job 模板
+├── 00-namespace.yaml        # 命名空间 venue-booking
+├── 01-configmap.yaml        # 非敏感配置 booking-config（DB_URL、端口、CORS、Web请求日志格式）
+├── 02-secret.example.yaml   # 敏感凭据模板 booking-secret（DB_USERNAME、DB_PASSWORD 示例值）
+├── 10-database.yaml         # PostgreSQL StatefulSet、1Gi PVC、ClusterIP 与 Headless Service
+├── 20-api.yaml              # 后端 API Deployment (2副本) + ClusterIP Service
+├── 30-frontend.yaml         # 前端 Deployment (2副本) + NodePort Service (30080)
+├── 40-daemonset.yaml        # 节点巡检 DaemonSet node-api-healthcheck
+├── 50-venue-usage-report.yaml # 场地利用率报告 CronJob 和共享 Job 模板
 ├── report/venue-usage.sql   # 汇总指定日期范围内有效预约，保存报告结果
 ├── scripts/
-│   ├── verify-db-and-api.sh # 施钧凯：一键部署、StatefulSet Pod重建持久化验证与API双副本并发压测脚本
-│   ├── run-venue-usage-report.sh # 徐润杰：从模板创建独立的一次性报告 Job
-│   ├── verify-frontend-daemonset.sh # 刘和鑫：前端业务流程与 DaemonSet 验收
-│   └── verify-venue-usage-report.sh # 徐润杰：手动、失败、重试和定时报告验收
-└── README.md                # 本说明文档与团队对接契约
+│   ├── verify-db-and-api.sh # 一键部署、StatefulSet Pod重建持久化验证与API双副本并发压测脚本
+│   ├── run-venue-usage-report.sh # 从模板创建独立的一次性报告 Job
+│   ├── verify-frontend-daemonset.sh # 前端业务流程与 DaemonSet 验收
+│   └── verify-venue-usage-report.sh # 手动、失败、重试和定时报告验收
+└── README.md                # 本说明文档
 ```
 
 `k8s/02-secret.example.yaml` 只提供示例值。若需自定义凭据，将模板复制到 Git 忽略的 `k8s/02-secret.yaml`，替换示例值后用于首次部署。验收脚本可直接在实验集群生成随机测试凭据。
@@ -134,21 +134,24 @@ kubectl -n venue-booking get job venue-usage-report-demo \
 kubectl -n venue-booking logs job/venue-usage-report-demo
 ```
 
-按 Job 名从 PostgreSQL 查询结果。统计口径为当前有效预约（`ACTIVE`），时长以秒保存，零预约的场地也有一条统计记录。
+先用 `kubectl -n venue-booking get jobs` 确认本集群实际运行的 Job 名称，再从同一集群的 PostgreSQL 查询。下例的 `report_job` 对应上面的手动示例。运行验收脚本或查看定时任务时，换成该次执行的实际名称。统计口径为当前有效预约（`ACTIVE`），时长以秒保存，零预约的场地也有一条统计记录。
 
 ```bash
+report_job=venue-usage-report-demo
 kubectl -n venue-booking exec -i database-0 -- sh -c \
-  'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+  'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v report_job="$1"' sh "$report_job" <<'SQL'
 SELECT r.job_name, r.job_uid, r.start_date, r.end_date, r.generated_at,
        t.venue_id, t.venue_name, t.reservation_count, t.total_reserved_seconds
 FROM venue_usage_reports r
 LEFT JOIN LATERAL jsonb_to_recordset(r.venue_totals) AS t(
     venue_id bigint, venue_name text, reservation_count bigint, total_reserved_seconds bigint
 ) ON true
-WHERE r.job_name = 'venue-usage-report-demo'
+WHERE r.job_name = :'report_job'
 ORDER BY r.generated_at, t.venue_id;
 SQL
 ```
+
+查询返回 `0 rows` 表示当前数据库中没有这个 Job 名对应的报告。一次成功执行即使没有有效预约，也会保存一份报告，已有场地的预约次数和累计秒数均为 0。故意传入反向日期的失败用例预期返回 `0 rows`。
 
 CronJob 默认每天北京时间 02:00 统计前一自然日。用以下脚本在实验集群准备演示数据并验证手动任务、无效区间、同 UID 重试，以及控制器自动触发。脚本创建独立的每分钟 CronJob，完成后清理该调度器。
 
@@ -160,11 +163,11 @@ CronJob 默认每天北京时间 02:00 统计前一自然日。用以下脚本�
 
 ---
 
-## 四、团队模块对接契约（Job/CronJob 复用已有资源）
+## 四、团队模块对接（Job/CronJob 复用已有资源）
 
 集群内已提供稳定的服务发现与外部化配置，队友无需重复创建数据库或修改已有配置：
 
 | 对接方 | 可直接复用的集群资源 | 连接/引用方式说明 |
 |---|---|---|
-| **刘和鑫（前端 Deployment/Service + 巡检 DaemonSet）** | 命名空间 `venue-booking`<br/>后端 Service `api:8080` | 前端通过 Nginx 将同源 `/api` 代理到 API，浏览器通过节点端口 `30080` 或本地端口转发访问。节点巡检定期请求 `http://api:8080/actuator/health`，输出节点名和状态。 |
-| **徐润杰（场地利用率报告 Job + CronJob）** | 命名空间：`venue-booking`<br/>数据库 Service：`database:5432`<br/>ConfigMap：`booking-config`<br/>Secret：`booking-secret` | `Job` 与 `CronJob` 的 Pod 模板可直接通过 `envFrom` 或 `valueFrom` 引用 `booking-config`（含 `DB_HOST=database`、`DB_PORT=5432`、`DB_NAME=venue_booking`、`DB_URL`）和 `booking-secret`（含 `DB_USERNAME`、`DB_PASSWORD`），直接读写 PostgreSQL。 |
+| **（前端 Deployment/Service + 巡检 DaemonSet）** | 命名空间 `venue-booking`<br/>后端 Service `api:8080` | 前端通过 Nginx 将同源 `/api` 代理到 API，浏览器通过节点端口 `30080` 或本地端口转发访问。节点巡检定期请求 `http://api:8080/actuator/health`，输出节点名和状态。 |
+| **（场地利用率报告 Job + CronJob）** | 命名空间：`venue-booking`<br/>数据库 Service：`database:5432`<br/>ConfigMap：`booking-config`<br/>Secret：`booking-secret` | `Job` 与 `CronJob` 的 Pod 模板可直接通过 `envFrom` 或 `valueFrom` 引用 `booking-config`（含 `DB_HOST=database`、`DB_PORT=5432`、`DB_NAME=venue_booking`、`DB_URL`）和 `booking-secret`（含 `DB_USERNAME`、`DB_PASSWORD`），直接读写 PostgreSQL。 |
