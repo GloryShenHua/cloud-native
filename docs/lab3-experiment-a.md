@@ -1,14 +1,27 @@
 # Lab 3 业务 API 指标与实验 A
 
-负责人为徐润杰。实验沿用 Lab 2 的场地预约系统，观察持续查询、创建预约和冲突拒绝时的请求速率、错误比例、响应时间与两个 API Pod 的资源使用。
+负责人为徐润杰，业务指标和实验 A 的实现提交为 `66c4ca4`。实验沿用 Lab 2 的场地预约系统，观察持续查询、创建预约和冲突拒绝时的请求速率、错误比例、响应时间与两个 API Pod 的资源使用。
+
+## 给组员展示
+
+1. **先看采集。** 打开[指标接入](#指标接入)里的 Targets 截图，指出指标端点、两个 `pod` 标签和 `2/2 UP` 状态。
+2. **再看负载。** 打开[实测结果](#实测结果)里的 Grafana 截图，按正式负载的开始和停止时间，说明 `200`、`201`、`409` 各来自哪一步操作，再看 P95、两个 Pod 的流量和资源曲线。
+3. **最后交接。** 施钧凯可按下方配置检查抓取，刘和鑫可把[业务查询](#promql)复制到小组 Dashboard。需要现场复跑时，使用[实验 A 复现步骤](#实验-a-复现步骤)。简短汇报可以直接使用已保存的截图。
 
 ## 指标接入
 
-后端在已有的 Spring Boot Actuator 上加入 `micrometer-registry-prometheus`，通过现有 API 端口开放 `/actuator/prometheus`，并为 `http.server.requests` 启用直方图。Spring MVC 按路由模板记录 `uri`，因此同一场地详情接口的不同 ID 共用 `/api/venues/{id}`。预约人和完整查询参数不作为指标标签。 [Spring Boot 指标说明](https://docs.spring.io/spring-boot/3.5/reference/actuator/metrics.html)
+后端沿用 Spring Boot Actuator，增加 `micrometer-registry-prometheus` 依赖，在现有 API 端口开放 `/actuator/prometheus`，并为 `http.server.requests` 启用直方图。Spring MVC 按路由模板记录 `uri`，因此不同场地 ID 共用 `/api/venues/{id}` 标签值。预约人和完整查询参数不进入指标标签。 [依赖配置](../backend/pom.xml) · [Actuator 配置](../backend/src/main/resources/application.yaml) · [Spring Boot 指标说明](https://docs.spring.io/spring-boot/3.5/reference/actuator/metrics.html)
 
-Kubernetes 中选择 `ServiceMonitor`，因为 `venue-booking` 下的 `api` ClusterIP Service 已有稳定的标签和命名端口 `http`，可以据此发现各 API Pod。抓取路径为 `/actuator/prometheus`，`ServiceMonitor` 的 `release` 标签与监控部署使用的 Helm release 对齐。部署新镜像后，在 Prometheus Targets 中确认两个 API Pod 各有一个 `UP` 的目标。镜像构建和导入方式见 [Lab 2 Kubernetes 部署说明](../k8s/README.md#11-实验集群环境)。
+选择 `ServiceMonitor`，因为 `venue-booking` 下的 `api` ClusterIP Service 已有稳定的标签和命名端口，可以据此发现各 API Pod。小组联调时，用当前源码重新构建并导入后端镜像，再更新 `api` Deployment。若沿用 Lab 2 的镜像标签，导入后对 `deployment/api` 执行 `rollout restart`，等两个 Pod 就绪。 [镜像构建与导入](../k8s/README.md#11-实验集群环境) · [更新运行中的 Deployment](../k8s/README.md#从旧版-lab-2-升级)
 
-本次验证使用 `venue-booking-api` 这个 `ServiceMonitor`，抓取间隔为 15 秒。Prometheus 在两个 Pod 的独立地址上各抓取到一个 `UP` 目标。
+| `ServiceMonitor` 设置 | 本次验证值与联调说明 |
+|---|---|
+| 命名空间与名称 | `venue-booking/venue-booking-api`。确认 Prometheus 能选择这个命名空间里的 `ServiceMonitor` |
+| `metadata.labels.release` | 本次为 `lab3`。小组联调时使用实际安装的 Helm release 名称 |
+| `spec.selector.matchLabels` | `app: api`，匹配 `api` Service 标签 |
+| `spec.endpoints` | `port: http`、`path: /actuator/prometheus`、`interval: 15s` |
+
+部署后在 Prometheus 执行 `up{namespace="venue-booking",service="api"}`。两个副本就绪时应返回两条值为 `1` 的序列，分别带有不同的 `pod` 标签。若 Targets 中找不到目标，先核对命名空间、release 标签和 Service 选择条件。若目标为 `UP` 但业务查询暂时为空，先访问业务 API，再等 Prometheus 抓取到足够的样本。
 
 ![Prometheus Targets 显示两个 API 抓取目标均为 UP](screenshots/lab3/api-targets.png)
 
@@ -21,11 +34,13 @@ Kubernetes 中选择 `ServiceMonitor`，因为 `venue-booking` 下的 `api` Clus
 | `container_cpu_usage_seconds_total` | kubelet / cAdvisor | Counter | `namespace`、`pod`、`container` | 容器累计使用的 CPU 时间，单位为秒 |
 | `container_memory_working_set_bytes` | kubelet / cAdvisor | Gauge | `namespace`、`pod`、`container` | 容器工作集内存，单位为字节 |
 
-`namespace`、`service` 和 `pod` 由 Kubernetes 抓取目标附带。启动后先访问业务 API，等待 Prometheus 抓取到对应时间序列，再运行下列查询。
+抓取业务指标时，Prometheus 根据 Kubernetes 目标附加 `namespace`、`service` 和 `pod` 标签。
 
 ## PromQL
 
 业务指标用 `uri=~"/api/.*"` 限定场地和预约接口。对累计值先用 `rate()` 求速率，再聚合多个 Pod。查询窗口为 `2m`，在每 15 秒抓取一次的设置下通常包含约 8 个采样点。各面板使用相同的时间范围覆盖负载前、负载期间和停止后。
+
+Grafana 的三个业务面板可直接使用下方的请求速率、错误比例和 P95 查询，单位依次为请求每秒、百分比和毫秒。按 Pod 的请求速率和资源查询用于复核实验 A 的分流与资源变化。
 
 ### 请求速率及状态码分布
 
@@ -37,13 +52,26 @@ sum by (status) (
 )
 ```
 
-### 预约冲突比例
+### 预约冲突与服务端错误比例
 
-分子为 `409` 请求速率，分母为全部业务请求速率，乘以 100 得到百分比。有业务流量且没有 `409` 样本时显示 0。将 `status="409"` 换成 `status=~"4.."` 或 `status=~"5.."` 可分别查看全部客户端错误或服务端错误比例。
+两条查询以相应状态码的请求速率为分子、全部业务请求速率为分母，乘以 100 得到百分比。空闲窗口内总请求速率为 0，面板留空。有业务请求且这一类状态码的速率为 0 时，面板显示 0%。
+
+Grafana 面板的第一条序列为 `HTTP 409`。
 
 ```promql
 100 * (
   sum(rate(http_server_requests_seconds_count{namespace="venue-booking",uri=~"/api/.*",status="409"}[2m]))
+  or vector(0)
+) / (
+  sum(rate(http_server_requests_seconds_count{namespace="venue-booking",uri=~"/api/.*"}[2m])) > 0
+)
+```
+
+第二条序列为 `HTTP 5xx`。
+
+```promql
+100 * (
+  sum(rate(http_server_requests_seconds_count{namespace="venue-booking",uri=~"/api/.*",status=~"5.."}[2m]))
   or vector(0)
 ) / (
   sum(rate(http_server_requests_seconds_count{namespace="venue-booking",uri=~"/api/.*"}[2m])) > 0
@@ -86,9 +114,9 @@ sum by (pod) (
 
 ## 实验 A 复现步骤
 
-在本组的 Lab 2 本地集群中，确认两个 `api` 副本已就绪、Prometheus Targets 均为 `UP`，并查看 `venue-booking` 的 CPU 和内存指标。从集群内发请求到 `api:8080`，用新连接观察 Service 的多副本分流。
+先用 `kubectl config current-context` 确认当前上下文指向本组的 Lab 2 本地集群。确认两个 `api` 副本已就绪、Prometheus Targets 均为 `UP`，并查看 `venue-booking` 的 CPU 和内存指标。从集群内发请求到 `api:8080`，用新连接观察 Service 的多副本分流。
 
-从仓库根目录执行以下命令。脚本为每次运行新建一个 `Lab3 load test` 专用场地，每轮查询场地列表，创建一个新时段的预约，成功后立即提交同一预约以触发 `409`。实验记录保留在该测试场地，便于复核。
+从仓库根目录用 Bash 执行以下命令。脚本为每次运行新建一个 `Lab3 load test` 专用场地，每轮查询场地列表，创建一个新时段的预约，成功后立即提交同一预约以触发 `409`。实验记录保留在该测试场地，便于复核。 [负载脚本](../scripts/load-test.py)
 
 ```bash
 kubectl -n venue-booking run lab3-load --restart=Never --image=python:3.12-slim-trixie --command -- sleep 1800
@@ -100,7 +128,7 @@ kubectl -n venue-booking exec -i lab3-load -- python3 - \
   --url http://api:8080 --duration 240 --interval 0.25 < scripts/load-test.py
 ```
 
-8 秒预热用于生成业务时间序列。预热结束后留出一个完整的 `2m` 查询窗口以观察空闲基线，再执行四分钟正式负载。脚本输出 UTC 起止时间、每类请求的状态计数和实验场地 ID。正式负载停止后继续采集约两分钟，观察请求速率回落，并将截图的北京时间与脚本 UTC 时间对应。结束后可删除本次创建的客户端 Pod。
+8 秒预热用于生成业务时间序列。预热结束后留出一个完整的 `2m` 查询窗口以观察空闲基线，再执行四分钟正式负载。核对脚本的 `statusCounts` 中 `200`、`201` 和 `409` 都有记录，且 `unexpectedResponses` 为 `0`。停止负载后继续采集约两分钟，观察请求速率回落。在 Grafana 用脚本的 UTC 起止时间圈定正式负载，切到北京时间时加 8 小时，并将显示范围向前、向后各多留约两分钟。结束后可删除本次创建的客户端 Pod。
 
 ```bash
 kubectl -n venue-booking delete pod lab3-load
@@ -118,7 +146,7 @@ kubectl -n venue-booking delete pod lab3-load
 | 创建预约 | `201` | 959 |
 | 重复预约 | `409` | 959 |
 
-下表为 Prometheus 在三个时点的查询结果，时间均为北京时间。Pod 指标按 `api-7b8b6979f4-wpc9v`、`api-7b8b6979f4-w58tt` 的顺序列出。CPU 以毫核表示，`1000 mCPU` 等于 1 核。
+下表为 Prometheus 在三个时点的查询结果，速率按每个时点之前的 `2m` 窗口计算，时间均为北京时间。Pod 指标按 `api-7b8b6979f4-wpc9v`、`api-7b8b6979f4-w58tt` 的顺序列出。CPU 以毫核表示，`1000 mCPU` 等于 1 核。
 
 | 指标 | 14:10:24 负载前 | 14:13:08 负载中 | 14:16:33 停止后 |
 |---|---:|---:|---:|
@@ -129,6 +157,8 @@ kubectl -n venue-booking delete pod lab3-load
 | 各 Pod 请求速率（次/秒） | 0 / 0 | 5.94 / 6.11 | 0 / 0 |
 | 各 Pod CPU（mCPU） | 10.54 / 9.38 | 42.96 / 45.07 | 6.53 / 6.44 |
 | 各 Pod 内存工作集（MiB） | 234.53 / 230.07 | 248.08 / 240.74 | 252.22 / 239.41 |
+
+下图显示的北京时间为 14:08:28 至 14:16:43，覆盖正式负载前后的采样。可以先沿横轴定位正式负载的 14:10:28 至 14:14:28，再对照上表的三个采样时点。
 
 ![实验 A 的请求速率、错误比例、P95、Pod 分流和资源曲线](screenshots/lab3/experiment-a-dashboard.png)
 
