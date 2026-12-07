@@ -47,6 +47,10 @@ docker compose down            # 删除容器与网络，保留数据库 Volume
 ./k8s/scripts/verify-venue-usage-report.sh
 ```
 
+## 业务 API 指标与实验 A（Lab 3）
+
+后端提供 `/actuator/prometheus`。业务指标、PromQL 和集群内负载实验见 [Lab 3 业务 API 指标与实验 A](docs/lab3-experiment-a.md)。
+
 ## 运行结构
 
 ```text
