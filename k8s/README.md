@@ -34,6 +34,7 @@ k8s/
 ├── 02-secret.example.yaml   # 敏感凭据模板 booking-secret（DB_USERNAME、DB_PASSWORD 示例值）
 ├── 10-database.yaml         # PostgreSQL StatefulSet、1Gi PVC、ClusterIP 与 Headless Service
 ├── 20-api.yaml              # 后端 API Deployment (2副本) + ClusterIP Service
+├── 21-api-servicemonitor.yaml # Prometheus ServiceMonitor（抓取 API /actuator/prometheus）
 ├── 30-frontend.yaml         # 前端 Deployment (2副本) + NodePort Service (30080)
 ├── 40-daemonset.yaml        # 节点巡检 DaemonSet node-api-healthcheck
 ├── 50-venue-usage-report.yaml # 场地利用率报告 CronJob 和共享 Job 模板

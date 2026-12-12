@@ -505,7 +505,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"venue-booking\", container!=\"\", container!=\"POD\"}[5m]))",
+          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"venue-booking\", container!=\"\", container!=\"POD\"}[5m])) or sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"venue-booking\", container=\"\", pod!=\"\"}[5m]))",
           "instant": false,
           "legendFormat": "{{pod}}",
           "range": true,
@@ -602,7 +602,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"venue-booking\", container!=\"\", container!=\"POD\"})",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"venue-booking\", container!=\"\", container!=\"POD\"}) or sum by (pod) (container_memory_working_set_bytes{namespace=\"venue-booking\", container=\"\", pod!=\"\"})",
           "instant": false,
           "legendFormat": "{{pod}}",
           "range": true,

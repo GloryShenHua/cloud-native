@@ -1,0 +1,74 @@
+# Lab 3 可观测性组件 Helm Values（kube-prometheus-stack）
+# 适配本地单节点 Colima K3s 集群（4 CPU / 6 GiB 内存）
+
+# 1. 关闭本实验不使用的 Alertmanager，降低内存占用
+alertmanager:
+  enabled: false
+
+# 2. 适配 K3s 单进程控制面（不单独暴露 controller-manager / scheduler / etcd / kube-proxy 指标端口）
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+# 3. Prometheus 配置：开放跨命名空间 ServiceMonitor 自动发现，抓取间隔 15s
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 2d
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 350Mi
+      limits:
+        cpu: 800m
+        memory: 1Gi
+
+# 4. Prometheus Operator 资源收紧
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 100Mi
+    limits:
+      cpu: 300m
+      memory: 300Mi
+
+# 5. Grafana 配置
+grafana:
+  enabled: true
+  defaultDashboardsTimezone: Asia/Shanghai
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 384Mi
+
+# 6. kube-state-metrics 资源配置（用于观测 Deployment/StatefulSet/DaemonSet/Job/CronJob）
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 48Mi
+    limits:
+      cpu: 150m
+      memory: 160Mi
+
+# 7. node-exporter 资源配置（不与本组 busybox DaemonSet 冲突）
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 24Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

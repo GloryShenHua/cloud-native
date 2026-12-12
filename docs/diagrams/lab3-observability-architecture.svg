@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="720" viewBox="0 0 1100 720" role="img" aria-labelledby="title description">
+  <title id="title">场地预约系统 Lab 3 可观测性架构</title>
+  <desc id="description">Prometheus 通过 ServiceMonitor 抓取 venue-booking 命名空间内 2 个 API Pod 的 /actuator/prometheus 指标，同时抓取 kube-state-metrics、node-exporter 与 kubelet/cAdvisor 指标；Grafana 查询 Prometheus 并在 Dashboard 中展示六类面板。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#3a5a78"/>
+    </marker>
+    <marker id="arrow-dashed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#6b5b95"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #132c42; }
+    .ns-title { font-size: 20px; font-weight: 700; fill: #1d3557; }
+    .card-title { font-size: 17px; font-weight: 700; }
+    .detail { font-size: 14px; fill: #314f65; }
+    .edge-label { font-size: 13px; fill: #2c4a63; font-weight: 600; }
+    .flow { fill: none; stroke: #3a5a78; stroke-width: 2.2; marker-end: url(#arrow); }
+    .flow-dashed { fill: none; stroke: #6b5b95; stroke-width: 2; stroke-dasharray: 6 4; marker-end: url(#arrow-dashed); }
+    .card { stroke-width: 1.5; }
+  </style>
+
+  <!-- 左侧：业务命名空间 venue-booking -->
+  <rect x="20" y="20" width="520" height="680" rx="14" fill="#f8fafc" stroke="#9db4c8" stroke-width="2"/>
+  <text x="40" y="52" class="ns-title">业务命名空间：venue-booking</text>
+
+  <!-- 负载与客户端 -->
+  <rect class="card" x="45" y="75" width="470" height="66" rx="10" fill="#eef3f8" stroke="#9db4c8"/>
+  <text x="65" y="103" class="card-title">浏览器 / 压测脚本（scripts/load-test.py）</text>
+  <text x="65" y="126" class="detail">前端访问 NodePort :30080；集群内短连接直连 http://api:8080</text>
+
+  <!-- Frontend -->
+  <rect class="card" x="45" y="168" width="215" height="82" rx="10" fill="#eaf3fb" stroke="#8cb3d9"/>
+  <text x="62" y="196" class="card-title">Deployment: frontend</text>
+  <text x="62" y="218" class="detail">2 副本 · Nginx + SPA</text>
+  <text x="62" y="238" class="detail">Service: frontend (:30080)</text>
+
+  <!-- DaemonSet -->
+  <rect class="card" x="285" y="168" width="230" height="82" rx="10" fill="#f1eefb" stroke="#b6aad4"/>
+  <text x="302" y="196" class="card-title">DaemonSet: healthcheck</text>
+  <text x="302" y="218" class="detail">每节点 1 Pod · busybox</text>
+  <text x="302" y="238" class="detail">巡检 /actuator/health</text>
+
+  <!-- API Service + Pods -->
+  <rect class="card" x="45" y="285" width="470" height="150" rx="10" fill="#e6f2ff" stroke="#5b9bd5"/>
+  <text x="65" y="314" class="card-title">Service: api (ClusterIP :8080, port name: http)</text>
+  <text x="65" y="336" class="detail">Deployment: api (replicas: 2 ↔ 1 ↔ 2) · Spring Boot + Micrometer</text>
+
+  <rect class="card" x="65" y="352" width="205" height="68" rx="8" fill="#ffffff" stroke="#5b9bd5"/>
+  <text x="78" y="376" class="card-title">API Pod 1</text>
+  <text x="78" y="397" class="detail">/actuator/prometheus</text>
+  <text x="78" y="413" class="detail">HTTP 计数 + 直方图桶</text>
+
+  <rect class="card" x="290" y="352" width="205" height="68" rx="8" fill="#ffffff" stroke="#5b9bd5"/>
+  <text x="303" y="376" class="card-title">API Pod 2</text>
+  <text x="303" y="397" class="detail">/actuator/prometheus</text>
+  <text x="303" y="413" class="detail">HTTP 计数 + 直方图桶</text>
+
+  <!-- Database -->
+  <rect class="card" x="45" y="468" width="235" height="95" rx="10" fill="#e8f5ef" stroke="#7fb99f"/>
+  <text x="62" y="496" class="card-title">StatefulSet: database</text>
+  <text x="62" y="518" class="detail">PostgreSQL 17 (database-0)</text>
+  <text x="62" y="538" class="detail">Service: database (:5432)</text>
+  <text x="62" y="555" class="detail">PVC: 1Gi RWO (local-path)</text>
+
+  <!-- Job & CronJob -->
+  <rect class="card" x="300" y="468" width="215" height="95" rx="10" fill="#f1eefb" stroke="#b6aad4"/>
+  <text x="317" y="496" class="card-title">Job &amp; CronJob</text>
+  <text x="317" y="518" class="detail">venue-usage-report-cron</text>
+  <text x="317" y="538" class="detail">统计各场地预约次数与时长</text>
+  <text x="317" y="555" class="detail">结果写入 PostgreSQL</text>
+
+  <!-- ConfigMap & Secret -->
+  <rect class="card" x="45" y="592" width="470" height="84" rx="10" fill="#eef3f8" stroke="#9db4c8"/>
+  <text x="65" y="620" class="card-title">配置与凭据分离层</text>
+  <text x="65" y="643" class="detail">ConfigMap: booking-config, venue-usage-report-sql</text>
+  <text x="65" y="663" class="detail">Secret: booking-secret（不提交至 Git）</text>
+
+  <!-- 右侧：监控命名空间 monitoring -->
+  <rect x="570" y="20" width="510" height="680" rx="14" fill="#fffaf3" stroke="#d8b48a" stroke-width="2"/>
+  <text x="590" y="52" class="ns-title">可观测性命名空间：monitoring (Helm: kps)</text>
+
+  <!-- ServiceMonitor -->
+  <rect class="card" x="595" y="75" width="460" height="72" rx="10" fill="#fff3e0" stroke="#e09f3e"/>
+  <text x="615" y="103" class="card-title">ServiceMonitor: venue-booking-api</text>
+  <text x="615" y="125" class="detail">namespace: venue-booking · selector: app=api · port: http · interval: 15s</text>
+
+  <!-- Prometheus Operator -->
+  <rect class="card" x="595" y="172" width="460" height="62" rx="10" fill="#fef5e7" stroke="#d4a373"/>
+  <text x="615" y="199" class="card-title">Prometheus Operator</text>
+  <text x="615" y="221" class="detail">监听 ServiceMonitor，自动生成并热加载 Prometheus 抓取配置</text>
+
+  <!-- Prometheus Server -->
+  <rect class="card" x="595" y="266" width="460" height="108" rx="10" fill="#fdebd0" stroke="#d35400"/>
+  <text x="615" y="295" class="card-title">Prometheus Server (v3.17.0) · Port 9090</text>
+  <text x="615" y="318" class="detail">• 定时拉取（Scrape）业务 API、KSM、Node Exporter 与 cAdvisor</text>
+  <text x="615" y="339" class="detail">• TSDB 时序存储（保留 2 天）+ PromQL 查询引擎（port-forward 9090）</text>
+  <text x="615" y="360" class="detail">• Targets 页面验证全部 13 个抓取目标均为 UP</text>
+
+  <!-- kube-state-metrics / cAdvisor / node-exporter -->
+  <rect class="card" x="595" y="405" width="220" height="92" rx="10" fill="#eef6ee" stroke="#74a57f"/>
+  <text x="612" y="432" class="card-title">kube-state-metrics</text>
+  <text x="612" y="454" class="detail">Deployment / StatefulSet</text>
+  <text x="612" y="472" class="detail">Job / CronJob / DaemonSet</text>
+  <text x="612" y="490" class="detail">Pod 重启次数、节点数</text>
+
+  <rect class="card" x="835" y="405" width="220" height="92" rx="10" fill="#eef6ee" stroke="#74a57f"/>
+  <text x="852" y="432" class="card-title">Kubelet / cAdvisor</text>
+  <text x="852" y="454" class="detail">&amp; node-exporter (:9100)</text>
+  <text x="852" y="472" class="detail">Pod CPU / 内存工作集</text>
+  <text x="852" y="490" class="detail">节点系统级资源指标</text>
+
+  <!-- Grafana -->
+  <rect class="card" x="595" y="535" width="460" height="140" rx="10" fill="#e8f0fe" stroke="#4285f4"/>
+  <text x="615" y="564" class="card-title">Grafana (v13.4.0) · Port 3000 (port-forward)</text>
+  <text x="615" y="588" class="detail">• 默认数据源：Prometheus (uid: prometheus)</text>
+  <text x="615" y="610" class="detail">• 小组 Dashboard（venue-booking-lab3）：6 类 11 个面板</text>
+  <text x="615" y="632" class="detail">  请求速率 / 错误比例 / P95耗时 / Pod CPU与内存 /</text>
+  <text x="615" y="652" class="detail">  Deployment与StatefulSet副本 / Job, CronJob与DaemonSet状态</text>
+
+  <!-- 连接箭头 -->
+  <!-- 负载到前端与API -->
+  <path class="flow" d="M152 141 V167"/>
+  <path class="flow" d="M268 141 V284"/>
+  <path class="flow" d="M152 250 V284"/>
+  <path class="flow" d="M400 250 V284"/>
+  <!-- API 到 DB -->
+  <path class="flow" d="M162 435 V467"/>
+  <path class="flow" d="M300 515 H281"/>
+
+  <!-- ServiceMonitor -> Operator -> Prometheus -->
+  <path class="flow-dashed" d="M825 147 V171"/>
+  <path class="flow-dashed" d="M825 234 V265"/>
+
+  <!-- 跨命名空间抓取：Prometheus -> API Pods (Scrape) -->
+  <path class="flow" d="M595 320 H516"/>
+  <text x="521" y="311" class="edge-label">Scrape</text>
+  <text x="521" y="336" class="edge-label">15s</text>
+
+  <!-- Prometheus 抓取 KSM & cAdvisor -->
+  <path class="flow" d="M705 405 V375"/>
+  <path class="flow" d="M945 405 V375"/>
+
+  <!-- Grafana 查询 Prometheus -->
+  <path class="flow" d="M825 535 V375"/>
+  <text x="833" y="518" class="edge-label">PromQL 查询</text>
+</svg>

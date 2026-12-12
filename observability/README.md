@@ -1,59 +1,59 @@
-# Lab 3 可观测性（刘和鑫部分）
+# Lab 3 可观测性配置与 Dashboard 说明
 
-本目录包含 Lab 3 中 **Grafana Dashboard + 实验 B（Kubernetes 工作负载观测）** 的交付物。
+本目录包含 Lab 3 监控基础设施 Helm 配置与 Grafana Dashboard：
 
-## 文件
+## 目录结构
 
 ```text
 observability/
+├── kube-prometheus-stack-values.yaml          # Helm 安装配置（适配本地 K3s 与自动发现 ServiceMonitor）
 ├── dashboards/
-│   └── venue-booking-lab3-dashboard.json   # 可直接导入 Grafana 的 Dashboard
-└── README.md
-docs/
-├── lab3-liuhexin-section.md                # 报告章节（可直接并入小组总报告）
-└── screenshots/lab3/                       # Dashboard 和实验 B 截图
-scripts/
-└── lab3-experiment-b.sh                    # 采集实验 B 证据的脚本
+│   └── venue-booking-lab3-dashboard.json      # 小组 6 类 11 面板 Grafana Dashboard
+└── README.md                                  # 本说明文档
 ```
 
-## Dashboard 导入
+## 1. 部署监控栈（`monitoring` 命名空间）
 
-1. Grafana → Dashboards → New → Import。
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm install kps prometheus-community/kube-prometheus-stack \
+  --namespace monitoring --create-namespace \
+  -f observability/kube-prometheus-stack-values.yaml --wait
+```
+
+部署完成后应用业务 API 的 `ServiceMonitor`：
+
+```bash
+kubectl apply -f k8s/21-api-servicemonitor.yaml
+```
+
+本地通过端口转发访问 Prometheus 与 Grafana：
+
+```bash
+kubectl port-forward -n monitoring svc/kps-kube-prometheus-stack-prometheus 9090:9090
+kubectl port-forward -n monitoring svc/kps-grafana 3000:80
+```
+
+Grafana 管理员默认账号为 `admin`，随机密码存储在 `monitoring` 命名空间的 `kps-grafana` Secret（`admin-password` 字段）中，仅供本地登录使用。
+
+## 2. Dashboard 导入
+
+1. 登录 Grafana（`http://localhost:3000`）→ Dashboards → New → Import。
 2. 上传 `observability/dashboards/venue-booking-lab3-dashboard.json`。
-3. 在 `Prometheus 数据源` 下拉框中选择本组的 Prometheus 数据源；如果数据源 UID 是 `prometheus`，会自动选中。
-4. 保存后默认查看最近 30 分钟，可手动改成实验时间范围。
+3. 在 `Prometheus 数据源` 下拉框中选择本组的 Prometheus 数据源（默认 UID 为 `prometheus`）。
+4. 保存后即可按实验时间范围查看六类面板；面板同时兼容 containerd CRI 与 Colima/Docker cgroupfs 的 cAdvisor 指标格式。
 
-Dashboard 使用标准指标名，不依赖某个特定的 Helm release 名称；正式环境使用施钧凯部署的 Prometheus / Grafana 即可。
+## 3. 指标依赖与实验脚本
 
-## 指标依赖
-
-| 面板 | 依赖 |
+| 面板类别 | 数据来源与关键指标 |
 |---|---|
-| API 请求速率、错误比例、响应时间 | 徐润杰接入的 Micrometer Prometheus 指标，路径 `/actuator/prometheus`，指标名 `http_server_requests_seconds_*` |
-| CPU / 内存 | kube-prometheus-stack 或 cAdvisor 提供的 `container_cpu_usage_seconds_total`、`container_memory_working_set_bytes` |
-| Deployment / StatefulSet / Job / CronJob / DaemonSet / Pod 重启 / 节点数 | kube-state-metrics 的 `kube_*` 指标 |
+| API 请求速率、错误比例、响应时间 | Spring Boot Actuator + Micrometer Prometheus（`/actuator/prometheus`，`http_server_requests_seconds_*`） |
+| Pod CPU / 内存资源使用 | kubelet / cAdvisor（`container_cpu_usage_seconds_total`、`container_memory_working_set_bytes`） |
+| 工作负载状态与后台任务 | kube-state-metrics（`kube_deployment_*`、`kube_statefulset_*`、`kube_pod_container_status_restarts_total`、`kube_job_*`、`kube_cronjob_*`、`kube_daemonset_*`） |
 
-如果 API 面板显示 `No data`，先确认：
-
-```bash
-kubectl -n venue-booking get pods -l app=api
-kubectl -n venue-booking port-forward svc/api 8080:8080
-curl http://127.0.0.1:8080/actuator/prometheus | head
-```
-
-并确认 Prometheus 的 Targets 页面里 `kubernetes-pods` 下有 2 个 API 抓取目标且状态为 `UP`。
-
-## 实验 B 采集脚本
-
-```bash
-chmod +x scripts/lab3-experiment-b.sh
-PROM_URL=http://127.0.0.1:9090 ./scripts/lab3-experiment-b.sh
-```
-
-脚本只读取集群和 Prometheus，不修改任何资源；会生成一份包含 `kubectl get` 和 PromQL 原始结果的文本文件。手动触发 Job、临时把 CronJob 改成每分钟执行等操作见 `docs/lab3-liuhexin-section.md` 的 4.3 节。
-
-## 说明
-
-- Dashboard 只消费 Prometheus，不负责安装 Prometheus / Grafana；监控组件由施钧凯负责。
-- 业务 API 指标由徐润杰负责接入；本部分只定义 Dashboard 查询和实验 B。
-- 本地验证环境是单节点 Docker Desktop Kubernetes，DaemonSet 显示 `1/1`；双节点环境会自动显示 `2/2`，查询不需要改。
+关联文档与自动化脚本：
+- 实验 A（正常业务负载）：`scripts/load-test.py`、[docs/lab3-experiment-a.md](../docs/lab3-experiment-a.md)
+- 实验 B（工作负载观测）：`scripts/lab3-experiment-b.sh`、[docs/lab3-liuhexin-section.md](../docs/lab3-liuhexin-section.md)
+- 实验 C（API 扩缩容 `2 → 1 → 2`）：`scripts/lab3-experiment-c.sh`
+- 完整汇总报告：[docs/lab3-report.md](../docs/lab3-report.md)
