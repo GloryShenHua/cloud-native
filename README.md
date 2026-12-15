@@ -52,6 +52,7 @@ docker compose down            # 删除容器与网络，保留数据库 Volume
 ### 目录映射说明
 
 本仓库沿用 Lab 2 既有目录布局（对应实验指导书参考结构）：
+
 - `k8s/`（对应指导书 `deploy/k8s/`）：包含业务工作负载清单与 `k8s/21-api-servicemonitor.yaml`（`ServiceMonitor`）。
 - `observability/`：包含 `kube-prometheus-stack-values.yaml` 与 `dashboards/venue-booking-lab3-dashboard.json`。
 - `scripts/`：包含实验 A 负载脚本 `load-test.py`、实验 B 采集脚本 `lab3-experiment-b.sh`、实验 C 扩缩容脚本 `lab3-experiment-c.sh`。
@@ -59,14 +60,14 @@ docker compose down            # 删除容器与网络，保留数据库 Volume
 
 ### 1. 构建并更新带指标端点的 API 镜像
 
-后端通过 Micrometer Prometheus Registry 在 `8080` 端口暴露 `/actuator/prometheus` 并开启 `http.server.requests` 直方图。
+先确认 `kubectl` 当前上下文指向本组的本地实验集群，并按 Lab 2 说明启动业务工作负载。Lab 3 后端通过 Micrometer Prometheus Registry 在 `8080` 端口暴露 `/actuator/prometheus` 并开启 `http.server.requests` 直方图。镜像构建和各集群的导入方式见 [Lab 2 部署说明](k8s/README.md#11-实验集群环境)。
 
 ```sh
-docker build -t cloud-native-lab1-api:1.0.0 ./backend
-docker build -t cloud-native-lab1-frontend:1.0.0 ./frontend
-# 若使用独立 kind 集群，需先执行 kind load 导入新镜像，再重启 api Deployment：
+kubectl config current-context
+docker build --provenance=false -t cloud-native-lab1-api:1.0.0 ./backend
+# 先按 Lab 2 说明将新镜像导入集群节点，再滚动更新已部署的 API。
 kubectl -n venue-booking rollout restart deployment/api
-kubectl -n venue-booking rollout status deployment/api
+kubectl -n venue-booking rollout status deployment/api --timeout=120s
 ```
 
 ### 2. 安装监控组件并配置 ServiceMonitor
@@ -76,8 +77,8 @@ kubectl -n venue-booking rollout status deployment/api
 ```sh
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
-helm install kps prometheus-community/kube-prometheus-stack \
-  --namespace monitoring --create-namespace \
+helm upgrade --install kps prometheus-community/kube-prometheus-stack \
+  --version 96.2.1 --namespace monitoring --create-namespace \
   -f observability/kube-prometheus-stack-values.yaml --wait
 
 kubectl apply -f k8s/21-api-servicemonitor.yaml
@@ -96,20 +97,19 @@ kubectl port-forward -n monitoring svc/kps-grafana 3000:80
 - 在 Prometheus 的 `Status -> Targets` 中可确认 `serviceMonitor/venue-booking/venue-booking-api/0` 下有 **2 个 `UP` 目标**。
 - 获取 Grafana 本地 `admin` 初始密码（仅用于本地登录，勿写入文档）：
   `kubectl get secret -n monitoring kps-grafana -o jsonpath="{.data.admin-password}" | base64 -d ; echo`
-- 登录 Grafana → `Dashboards -> New -> Import` → 上传 `observability/dashboards/venue-booking-lab3-dashboard.json`，选择默认 Prometheus 数据源即可查看 6 类 11 个面板。
+- 登录 Grafana，选择 `Dashboards -> New -> Import`，上传 `observability/dashboards/venue-booking-lab3-dashboard.json`。导入后在大盘顶部选择 `Prometheus 数据源`，即可查看 6 类 11 个面板。
 
 ### 4. 实验 A / B / C 复现步骤
 
 - **实验 A（正常业务负载观测）**：在集群内运行 `scripts/load-test.py` 持续访问 `http://api:8080`（含 200 查询、201 预约与 409 冲突），详见 [Lab 3 实验 A 记录](docs/lab3-experiment-a.md)。
-- **实验 B（Kubernetes 工作负载观测）**：对比 `kubectl get` 与 `kube-state-metrics` 指标，手动触发 Job 与调度 CronJob：
+- **实验 B（Kubernetes 工作负载观测）**：先运行手动报告 Job，观察 CronJob 自动调度，再用脚本采集 `kubectl get` 与 Prometheus 的对照证据。命令见 [实验 B 触发与采证](observability/README.md#4-实验-b-触发与采证)。
+- **实验 C（API 扩缩容 `2 → 1 → 2` 观测）**：确认 Prometheus 已按上文转发，前端 `http://127.0.0.1:30080` 可访问，再运行持续负载、扩缩容与业务复验。默认结果文件是 `/tmp/lab3-experiment-c-evidence.txt`。
+
   ```sh
-  PROM_URL=http://127.0.0.1:9090 ./scripts/lab3-experiment-b.sh
+  PROM_URL=http://127.0.0.1:9090 FRONTEND_URL=http://127.0.0.1:30080 ./scripts/lab3-experiment-c.sh
   ```
-- **实验 C（API 扩缩容 `2 → 1 → 2` 观测）**：在持续负载下执行 `deployment/api` 扩缩容并自动采集 Prometheus 区间指标与业务复验：
-  ```sh
-  ./scripts/lab3-experiment-c.sh
-  ```
-- 完整实验设计、PromQL、截图与分析见 [Lab 3 实验报告](docs/lab3-report.md)。
+
+- 完整实验设计、PromQL、截图与分析见 [Lab 3 实验报告 PDF](docs/lab3-report.pdf) · [报告源文档](docs/lab3-report.md)。
 
 ## 运行结构
 

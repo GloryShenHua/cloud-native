@@ -1,5 +1,7 @@
 # 云原生软件技术 Lab 3：场地预约系统可观测性实践实验报告
 
+源码仓库为 [GloryShenHua/cloud-native](https://github.com/GloryShenHua/cloud-native)。
+
 ---
 
 ## 1. 实验环境介绍
@@ -8,9 +10,9 @@
 
 ### 1.1 集群与监控组件环境配置
 
-| 环境属性 | 集成联调环境（Colima K3s） | 阶段开发验证环境（队友） |
+| 环境属性 | 集成联调环境（Colima K3s） | 阶段开发验证环境 |
 |---|---|---|
-| **Kubernetes 运行环境** | Colima 内置 K3s 单节点集群（macOS Virtualization.Framework，Ubuntu 24.04.4 LTS） | 徐润杰：Docker Desktop kind 单节点；刘和鑫：Docker Desktop Kubernetes 单节点 |
+| **Kubernetes 运行环境** | Colima 内置 K3s 单节点集群（macOS Virtualization.Framework，Ubuntu 24.04.4 LTS） | Docker Desktop kind 单节点；Docker Desktop Kubernetes 单节点 |
 | **Kubernetes 版本** | Server: `v1.35.0+k3s1`；Client (`kubectl`): `v1.37.2` | `v1.37.0` / `v1.36.1` |
 | **节点与资源配置** | 1 节点 `colima`（`control-plane`，`aarch64`），分配 **4 CPU / 6 GiB 内存 / 20 GiB 磁盘** | 单节点本地集群 |
 | **容器运行时与存储** | `docker://29.5.2`；默认 StorageClass `local-path` | `containerd` |
@@ -67,7 +69,7 @@ prometheus-kps-kube-prometheus-stack-prometheus-0     2/2     Running   0       
   ```
   Grafana 默认管理员账号为 `admin`，初始密码从 `kps-grafana` Secret 临时读取仅用于本地登录，不写入文档或截图。
 - **为适配本地环境所做的 Helm 配置调整**：
-  1. **开放跨命名空间 `ServiceMonitor` 发现**：设置 `serviceMonitorSelectorNilUsesHelmValues: false`（并在 `ServiceMonitor` 上保留 `release: kps` 标签），确保位于 `monitoring` 的 Prometheus 能正常发现并抓取 `venue-booking` 命名空间中的 `ServiceMonitor`。
+  1. **跨命名空间发现 `ServiceMonitor`**。本组 Chart 渲染出的 `serviceMonitorNamespaceSelector: {}` 允许发现 `venue-booking` 中的监控对象，`serviceMonitorSelectorNilUsesHelmValues: false` 使自动发现范围不限于同 release 的标签。API 的 `ServiceMonitor` 仍带 `release: kps` 作为部署标识。
   2. **关闭 Alertmanager 节省内存**：设置 `alertmanager.enabled: false`，并收紧各监控组件 `requests/limits`，使整套监控栈与 Lab 2 业务栈稳定运行在 6 GiB 内存虚拟机内。
   3. **适配 K3s 单进程控制面**：K3s 将 `controller-manager`、`scheduler`、`etcd`、`kube-proxy` 集成在单一服务端进程中，不单独监听独立抓取端口，因此在 values 中禁用这四项默认抓取配置，避免 Targets 中出现无意义失效端点。
   4. **DaemonSet 端口兼容性**：本组 Lab 2 的节点巡检 DaemonSet（`node-api-healthcheck`）使用 `busybox` 在容器网络内轮询 `http://api:8080/actuator/health`，不使用主机网络或 `9100` 端口，因此与 `kube-prometheus-stack` 自带的 `prometheus-node-exporter`（使用 `:9100`）完全无冲突，两者均正常运行。
@@ -76,7 +78,7 @@ prometheus-kps-kube-prometheus-stack-prometheus-0     2/2     Running   0       
 
 ## 3. 指标接入与采集
 
-### 3.1 业务 API 指标接入方案（徐润杰）
+### 3.1 业务 API 指标接入方案
 
 1. **依赖引入**：在 [`backend/pom.xml`](../backend/pom.xml) 中引入 `io.micrometer:micrometer-registry-prometheus`，无需手写大量埋点代码即可自动采集 Spring MVC HTTP 请求指标与 JVM 指标。
 2. **端点暴露与直方图开启**：在 [`backend/src/main/resources/application.yaml`](../backend/src/main/resources/application.yaml) 中配置：
@@ -92,10 +94,10 @@ prometheus-kps-kube-prometheus-stack-prometheus-0     2/2     Running   0       
            http.server.requests: true
    ```
    - 开放 `/actuator/prometheus` 供 Prometheus 拉取指标（仅通过集群内部 `ClusterIP` Service 访问，不对外暴露）。
-   - 开启 `http.server.requests` 直方图桶（`_bucket`），支持在 Prometheus/Grafana 中使用 `histogram_quantile(0.95, ...)` 计算准确的分位数延迟（P95）。
+   - 开启 `http.server.requests` 直方图桶（`_bucket`），支持在 Prometheus/Grafana 中使用 `histogram_quantile(0.95, ...)` 估算 P95 响应时间。
    - Spring MVC 自动按路由模板聚合 `uri` 标签（例如 `/api/venues/{id}`），不包含预约人姓名或查询参数等敏感及高基数标签。
 
-### 3.2 主要指标清单
+### 3.2 主要指标
 
 | 指标名称 | 来源组件 | 类型 | 主要标签 | 含义 |
 |---|---|---|---|---|
@@ -106,13 +108,15 @@ prometheus-kps-kube-prometheus-stack-prometheus-0     2/2     Running   0       
 | `container_cpu_usage_seconds_total` | kubelet / cAdvisor | Counter | `namespace`、`pod`、（CRI 下含 `container`） | Pod/容器累计消耗 CPU 时间（秒） |
 | `container_memory_working_set_bytes` | kubelet / cAdvisor | Gauge | `namespace`、`pod`、（CRI 下含 `container`） | Pod/容器当前工作集内存（字节） |
 | `kube_deployment_spec_replicas` / `kube_deployment_status_replicas_available` | kube-state-metrics | Gauge | `namespace`、`deployment` | Deployment 期望副本数与可用副本数 |
-| `kube_statefulset_replicas` / `kube_statefulset_status_replicas_ready` | kube-state-metrics | Gauge | `namespace`、`statefulset` | StatefulSet 期望副本数与就绪副本数 |
+| `kube_statefulset_replicas`、`kube_statefulset_status_replicas_available`、`kube_statefulset_status_replicas_ready` | kube-state-metrics | Gauge | `namespace`、`statefulset` | StatefulSet 期望、可用与就绪副本数 |
 | `kube_pod_container_status_restarts_total` | kube-state-metrics | Counter | `namespace`、`pod` | Pod 容器累计重启次数 |
-| `kube_job_status_succeeded` / `failed` / `active` | kube-state-metrics | Gauge | `namespace`、`job_name` | 批处理 Job 的成功、失败与运行中状态 |
+| `kube_job_complete`、`kube_job_failed`、`kube_job_status_active` | kube-state-metrics | Gauge | `namespace`、`job_name`、终态的 `condition` | Job 的完成与失败条件，以及运行中的 Pod 数 |
+| `kube_job_owner` | kube-state-metrics | Gauge | `namespace`、`job_name`、`owner_kind`、`owner_name` | 将 Job 与生成它的 CronJob 对应起来 |
 | `kube_cronjob_status_last_schedule_time` / `active` | kube-state-metrics | Gauge | `namespace`、`cronjob` | CronJob 最近调度 Unix 时间戳与当前活跃数 |
 | `kube_daemonset_status_desired_number_scheduled` / `number_ready` | kube-state-metrics | Gauge | `namespace`、`daemonset` | DaemonSet 期望调度数与就绪副本数 |
+| `kube_node_info` | kube-state-metrics | Gauge | `node` | 集群节点信息，用于与巡检覆盖范围对照 |
 
-### 3.3 `ServiceMonitor` 配置与 Targets 验证（施钧凯）
+### 3.3 `ServiceMonitor` 配置与 Targets 验证
 
 在 [`k8s/21-api-servicemonitor.yaml`](../k8s/21-api-servicemonitor.yaml) 中声明 `ServiceMonitor`：
 
@@ -139,44 +143,49 @@ spec:
       scrapeTimeout: 5s
 ```
 
-- **选择 `ServiceMonitor` 而非 `PodMonitor` 的理由**：Lab 2 的 [`k8s/20-api.yaml`](../k8s/20-api.yaml) 已经定义了标签为 `app: api`、端口命名为 `http`（`8080`）的 `api` Service。使用 `ServiceMonitor` 可直接复用该 Service 的服务发现能力，Prometheus Operator 会自动跟踪 `EndpointSlice` 中所有就绪的 API Pod IP 并为抓取序列自动附加 `service="api"` 与各自独立的 `pod` 标签；未来若修改端口只需调整 Service，无需同步维护两套标签选择器。
+- **选择 `ServiceMonitor` 的理由**。Lab 2 已经定义了标签为 `app: api`、端口名为 `http` 的 `api` Service。`ServiceMonitor` 复用该 Service 发现 API Pod，生成的抓取序列带有 `service="api"` 和对应的 `pod` 标签。 
 - **Targets 验证结果**：Prometheus 活跃抓取目标共 **13 个，全部为 `UP`（13/13）**；其中 `serviceMonitor/venue-booking/venue-booking-api/0` 精确对应 API 的 2 个副本（`pod="api-594d9b9c7f-59gcz"` 与 `pod="api-594d9b9c7f-lv67k"`），数量与 API 副本数（`replicas: 2`）完全一致。
 
 ![Prometheus Targets 页面显示 venue-booking-api 2/2 UP](screenshots/lab3/kps-targets.png)
 
 ---
 
-## 4. Grafana Dashboard 说明（刘和鑫）
+## 4. Grafana Dashboard 说明
 
 本组自建 Dashboard 已导出至 [`observability/dashboards/venue-booking-lab3-dashboard.json`](../observability/dashboards/venue-booking-lab3-dashboard.json)，共包含 **11 个面板**，完整覆盖实验指导书要求的所有 **6 类面板**。
 
-![Grafana Dashboard 总览](screenshots/lab3/dashboard-overview.png)
+![最终 Grafana Dashboard 在本地的总览](screenshots/lab3/dashboard-final.png)
+
 
 ### 4.1 面板明细、PromQL 与观测结果
 
-| 类别 | 面板名称 | PromQL | 含义 | 本组观察到的结果 |
-|---|---|---|---|---|
-| **请求量** | API 请求速率 · 按接口和状态码 | `sum by (uri, status) (rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*"}[5m])) > 0` | 排除 Actuator 探针，统计各业务接口及状态码的每秒请求数 | 可清晰区分 `/api/venues` 的 `200`、`/api/reservations` 的 `201` 与 `409` |
-| **请求量** | API 总请求速率 | `sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*"}[5m]))` | 观测系统整体业务 QPS 趋势 | 压测期间维持约 `12 req/s`，停压后回落为 `0` |
-| **请求量** | API 请求速率 · 按 Pod | `sum by (pod) (rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*"}[5m])) > 0` | 观测流量在多个 API Pod 间的负载均衡分配 | 双副本下各分担约 `50%`；缩容后单 Pod 承接 `100%` |
-| **错误** | 错误请求比例 · 4xx / 5xx | `sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*", status=~"4..\|5.."}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*"}[5m])), 1e-9)` | 计算异常响应（4xx 冲突与 5xx 服务端错误）占总业务请求的比例 | 正常压测（每轮 1 读 1 写 1 冲突）下约为 `33.3%`；全链路下 `5xx` 保持 `0%` |
-| **响应时间** | API 响应时间 · P95 与平均 | P95: `histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{namespace="venue-booking", uri!~"/actuator/.*"}[5m]))) > 0`<br/>Avg: `sum(rate(http_server_requests_seconds_sum{namespace="venue-booking", uri!~"/actuator/.*"}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*"}[5m])), 1e-9)` | 基于直方图估算 95 分位耗时，并给出全局平均耗时作对照 | 稳定负载下 `/api/venues` 与 `/api/reservations` P95 约 `5–13 ms`，平均约 `4.4 ms` |
-| **资源使用** | Pod CPU 使用 | `sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="venue-booking", container!="", container!="POD"}[5m])) or sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="venue-booking", container="", pod!=""}[5m]))` | 统计业务命名空间内各 Pod 每秒消耗 CPU 核数（兼容 containerd 与 Docker/K3s cgroupfs） | API Pod 压测期间约 `0.04–0.09 cores`，空闲时回落至 `~0.01 cores` |
-| **资源使用** | Pod 内存使用 | `sum by (pod) (container_memory_working_set_bytes{namespace="venue-booking", container!="", container!="POD"}) or sum by (pod) (container_memory_working_set_bytes{namespace="venue-booking", container="", pod!=""})` | 反映各 Pod 工作集内存（更接近真实内存压力与 OOM 风险） | 每个 API Pod 稳定在 `225–255 MiB`，PostgreSQL `database-0` 约 `54 MiB` |
-| **工作负载状态** | Deployment / StatefulSet 副本 | `kube_deployment_spec_replicas{namespace="venue-booking"}`、`kube_deployment_status_replicas_available{namespace="venue-booking"}`、`kube_statefulset_replicas{namespace="venue-booking"}`、`kube_statefulset_status_replicas_ready{namespace="venue-booking"}` | 对比各持续运行服务的期望副本与实际可用副本 | `api` `2/2`（实验 C 中 `2→1→2`）、`frontend` `2/2`、`database` `1/1` |
-| **工作负载状态** | Pod 重启次数 | `sum by (pod) (kube_pod_container_status_restarts_total{namespace="venue-booking"})` | 排查 `CrashLoopBackOff` 或 OOM 重启 | 所有实验期间全部运行中 Pod 重启次数均为 `0` |
-| **后台任务** | Job 成功 / 失败 / 运行中 & CronJob 上次调度时间 | `sum(kube_job_status_succeeded{namespace="venue-booking"}) or vector(0)`（及 `failed`、`active`）；`kube_cronjob_status_last_schedule_time{namespace="venue-booking"} * 1000` | 观测 Lab 2 场地利用率报告一次性 Job 与定时 CronJob 执行情况 | 手动触发与 CronJob 自动调度均成功计入 `succeeded`；`last_schedule_time` 与 K8s 一致 |
-| **后台任务** | DaemonSet 期望 / 就绪 / 节点数 | `kube_daemonset_status_desired_number_scheduled{namespace="venue-booking"}`、`kube_daemonset_status_number_ready{namespace="venue-booking"}`、`count(kube_node_info)` | 对照巡检 DaemonSet 是否覆盖集群全部可调度节点 | 单节点集群下期望数 `1`、就绪数 `1`、节点数 `1`，完全一致 |
+查询编号对应报告末尾的完整表达式，与仓库 Dashboard JSON 的面板和查询一一对应。
 
-![API 请求速率、错误比例与响应时间面板](screenshots/lab3/dashboard-api.png)
+| 类别 | 面板名称 | PromQL | 含义与观测结果 |
+|---|---|---|---|
+| 请求量 | API 请求速率 · 按接口和状态码 | [面板 1](#面板-1) | 区分查询 200、预约 201 和冲突 409，同时展示总速率。实验 A 稳定负载时总速率约 12 req/s |
+| 请求量 | API 请求速率 · 按 Pod | [面板 2](#面板-2) | 实验 A 中两个副本分担流量，实验 C 缩容后流量由剩余副本承接 |
+| 错误 | 错误请求比例 · 4xx / 5xx | [面板 3](#面板-3) | 用同一业务请求速率作分母，分别展示合计、409 和 5xx。实验 A 中 409 约三分之一，5xx 为 0% |
+| 响应时间 | API 响应时间 · P95 与平均 | [面板 4](#面板-4) | 按接口估算 P95，同时显示全局平均耗时。实验 A 的全部业务请求 P95 见 §5.1 |
+| 资源使用 | Pod CPU 使用 | [面板 5](#面板-5) | 按 Pod 展示 CPU 核数，应用 Pod 的 CPU 随实验负载上升 |
+| 资源使用 | Pod 内存使用 | [面板 6](#面板-6) | 展示业务命名空间各 Pod 的内存工作集。实验 A 结束后，API Pod 内存仍高于空闲基线 |
+| 工作负载状态 | Deployment / StatefulSet 副本 | [面板 7](#面板-7) | 正常时 API 与前端各 2 个可用副本，数据库 1 个可用副本。旧版 KSM 缺少数据库可用副本指标时显示就绪副本 |
+| 工作负载状态 | Pod 重启次数 | [面板 8](#面板-8) | 按 Pod 汇总容器重启计数。实验 B 记录中的运行 Pod 重启数均为 0 |
+| 后台任务 | Job / CronJob 执行结果 | [面板 9](#面板-9) | 按 Job 终态统计成功和失败，并用 CronJob 所有者筛出定时任务的结果。数字反映当前保留的 Job |
+| 后台任务 | CronJob 上次调度时间 | [面板 10](#面板-10) | 将最近调度时间转换成 Grafana 显示的毫秒时间戳。实验 B 的上次调度时间与 Kubernetes 一致 |
+| 后台任务 | DaemonSet 期望 / 就绪 / 节点数 | [面板 11](#面板-11) | 实验 B 单节点集群的期望、就绪与节点数均为 1 |
 
-![工作负载状态、Pod 重启与后台任务面板](screenshots/lab3/dashboard-jobs.png)
+阶段验证中的接口和工作负载截图对应实验 B 的原始环境。最终 Dashboard 的终态与所有者口径使用上表所列查询。
+
+![阶段验证的 API 请求速率、错误比例与响应时间面板](screenshots/lab3/dashboard-api.png)
+
+![阶段验证的工作负载状态、重启与后台任务面板](screenshots/lab3/dashboard-jobs.png)
 
 ### 4.2 查询设计要点说明
 
 1. **计算方式说明**：
    - **请求速率**：使用 `rate(..._count[窗口])` 对单调递增计数器求每秒平均增量后按维度求和（`sum by (...)`）。
-   - **错误比例**：以 `status=~"4..|5.."` 的请求速率除以总业务请求速率，并用 `clamp_min(..., 1e-9)` 或 `> 0` 过滤避免无流量时除零错误。
+   - **错误比例**：把错误请求速率除以总业务请求速率，分别展示 4xx/5xx 合计、预约冲突 409 和服务端 5xx。对应状态无样本且有业务流量时显示 0，空闲窗口留空。
    - **响应时间**：对多副本 Pod 的 `_bucket` 必须先在 `rate()` 后按 `sum by (le, ...)` 聚合桶计数，再调用 `histogram_quantile(0.95, ...)` 计算全局分位数，切忌先算单 Pod 分位数再求平均。
 2. **`rate()` 时间窗口选择**：
    - Dashboard 中统一采用 `[5m]` 窗口（约 20 个 `15s` 抓取样本），可有效平滑短时波动并适配大盘 15–30 分钟的浏览尺度；
@@ -213,6 +222,8 @@ spec:
   - 状态码 `200`、`201`、`409` 各占约 `4 req/s`（`409` 占比 `33.41%`），严格符合每轮 1 读 + 1 成功写 + 1 冲突写的脚本逻辑，`5xx` 为 `0%`，证明冲突检测稳定生效且无服务端故障；
   - 短连接请求在 `api` Service 下均匀分流到两个 Pod（`5.94` vs `6.11 req/s`），CPU 随负载同步抬升并在停压后回落，而 JVM 内存工作集受垃圾回收周期影响回落较慢，符合 Java 应用特征。
 
+最终配置在用同一脚本完成 30 秒回归，`200`、`201`、`409` 各 120 次，非预期响应数为 0。
+
 ---
 
 ### 5.2 实验 B：Kubernetes 工作负载观测（刘和鑫）
@@ -237,7 +248,9 @@ spec:
 
 ![实验 B 工作负载与任务面板对比](screenshots/lab3/dashboard-workloads.png)
 
-- **结果解释**：所有 K8s 控制面工作负载状态在 Prometheus/Grafana 中与 `kubectl get` 完全一致。此外，实验初期一次因 `venue-usage-report-sql` ConfigMap 未就绪导致的失败挂载与后续重试成功均被 `kube_job_status_*` 准确捕获，验证了指标对批处理任务状态的可观测性。
+- **结果解释**：记录中的工作负载状态在 Prometheus/Grafana 中与 `kubectl get` 一致。实验初期，Events 帮助定位了 `venue-usage-report-sql` ConfigMap 缺失的挂载问题，补齐后重试成功。最终大盘以 `Complete` 和 `Failed` 条件判断 Job 成败，并用 `kube_job_owner` 单独统计定时任务生成的 Job。
+
+复验时按部署说明触发了一个手动报告 Job，并等待 `venue-usage-report-cron` 自动生成 Job。另用反向日期触发一个预期失败的手动 Job。Kubernetes 与新面板读数均为成功 2、失败 1、运行中 0，按 CronJob 来源筛选后为定时成功 1、定时失败 0。`database` 的可用副本指标为 1，CronJob 已恢复每天 02:00 调度。
 
 ---
 
@@ -255,7 +268,7 @@ spec:
 |---|---|---|
 | **负载启动（基线 `2` 副本）** | `16:46:38` | `api-594d9b9c7f-59gcz` 与 `api-594d9b9c7f-ps4n2` 双副本就绪，`up` 目标数 = `2` |
 | **执行缩容命令（`2 → 1`）** | `16:48:23` | `ps4n2` 进入 `Terminating` 并从 Endpoints 摘除 |
-| **指标观测到缩容变化** | `16:48:38` | 仅 15 秒（1 个采集周期）后，`available_replicas`、`up` 目标数均由 `2` 降至 `1`；`ps4n2` 流量中断，`59gcz` 请求速率从 `5.39 req/s` 攀升至 `12.02 req/s`（CPU 升至 `94 mCPU`） |
+| **指标观测到缩容变化** | `16:48:38` | 15 秒后，`available_replicas` 与 `up` 目标数由 `2` 降至 `1`。`59gcz` 的请求速率随后逐步上升，在 `16:50:23` 的采样点达到 `12.02 req/s` |
 | **执行扩容命令（`1 → 2`）** | `16:50:39` | 触发新增第 2 个副本 `api-594d9b9c7f-lv67k` |
 | **新副本就绪** | `16:50:51` | 耗时 12 秒通过 `/actuator/health` 就绪探针，恢复 `2/2` READY |
 | **指标恢复 `2` 目标与分流** | `16:50:53`–`16:51:08` | `up` 目标数于 `16:50:53` 恢复为 `2`，`available_replicas` 于 `16:51:08` 恢复为 `2`；`lv67k` 开始分担流量（逐步升至 `5.67 req/s`），`59gcz` 请求速率回落至 `6.38 req/s`（CPU 回落至 `44 mCPU`） |
@@ -278,11 +291,14 @@ spec:
 
 ![实验 C Grafana Dashboard 全景面板截图（16:45–16:54 CST）](screenshots/lab3/experiment-c-grafana.png)
 
+实验 C 截图来自 Colima 联调环境，侧重扩缩容与业务流量。该时间窗的 CronJob 面板缺少调度样本，任务调度结果见实验 B 的独立 Docker Desktop 记录。
+
 - **现象解释与恢复机制**：
   1. **为什么扩缩容全程零失败请求（`unexpectedResponses=0`、`5xx=0%`）？**
-     缩容时 Kubernetes 先将 `ps4n2` 从 Service 的 `EndpointSlice` 中摘除，不再转发新 TCP 短连接，同时让存量连接处理完毕后再终止容器；扩容时 `lv67k` 必须通过 `/actuator/health` `readinessProbe` 后才会加入 `EndpointSlice` 接收流量。因此全程实现了业务无感知的平滑扩缩容。
+     缩容后，剩余的就绪副本继续承接 Service 流量。新增的 `lv67k` 通过 `/actuator/health` 就绪探针后开始接收新的连接。此次压测没有记录到业务中断，扩容后前端代理冒烟复验通过。
   2. **为什么单副本切换后 `59gcz` 速率呈斜坡上升而非瞬间翻倍？**
-     因为 PromQL 中的 `rate(...[2m])` 计算过去 2 分钟滑动窗口的平均速率；`16:48:23` 缩容后需要经过一个完整的 2 分钟窗口淘汰旧的双副本样本，曲线才会在 `16:50:23` 爬升到全部单副本速率 `12.02 req/s`。
+     PromQL 中的 `rate(...[2m])` 计算过去 2 分钟的平均速率。基线负载持续约 105 秒，窗口仍包含负载开始前的样本。缩容后，旧的双副本样本逐渐离开窗口，曲线随之升到约 `12.02 req/s`。
+
 
 ---
 
@@ -303,11 +319,11 @@ spec:
 
 ### 7.1 小组分工与提交记录
 
-| 成员 | 负责内容 | 核心交付物 | 对应 Git 提交 |
+| 成员 | 负责内容 | 核心改动文件 | 对应 Git 提交 |
 |---|---|---|---|
 | **徐润杰** | **业务指标接入 + 实验 A（正常负载）**：为 Spring Boot 引入 Micrometer Prometheus Registry，暴露 `/actuator/prometheus` 与直方图；编写集群内短连接负载脚本并完成实验 A 观测与分析 | `backend/pom.xml`、`application.yaml`、`scripts/load-test.py`、`docs/lab3-experiment-a.md`、Targets 与实验 A 截图 | `66c4ca4`、`299a721` |
 | **刘和鑫** | **Grafana Dashboard + 实验 B（工作负载）**：设计并导出覆盖六类 11 个面板的 Dashboard；编写实验 B 证据采集脚本，完成 Deployment/StatefulSet/Job/CronJob/DaemonSet 指标与 `kubectl get` 逐项对照 | `observability/dashboards/venue-booking-lab3-dashboard.json`、`scripts/lab3-experiment-b.sh`、`docs/lab3-liuhexin-section.md`、Dashboard 截图 | `535f16d` |
-| **施钧凯** | **监控部署与联调 + 实验 C（扩缩容）+ 最终合稿**：部署 `kube-prometheus-stack` 至 `monitoring` 命名空间，配置 API `ServiceMonitor` 并验证双副本 `UP`；编写并执行实验 C（`2→1→2` 扩缩容压测）；牵头合并更新总 README 与最终 Lab 3 实验报告 | `observability/kube-prometheus-stack-values.yaml`、`k8s/21-api-servicemonitor.yaml`、`scripts/lab3-experiment-c.sh`、`docs/diagrams/lab3-observability-architecture.svg`、`README.md`、`docs/lab3-report.md/.pdf` | （本阶段最终合稿提交，标签 `lab3`） |
+| **施钧凯** | **监控部署与联调 + 实验 C（扩缩容）+ 最终合稿**：部署 `kube-prometheus-stack` 至 `monitoring` 命名空间，配置 API `ServiceMonitor` 并验证双副本 `UP`；编写并执行实验 C（`2→1→2` 扩缩容压测）；合并更新总 README 与 Lab 3 实验报告 | `observability/kube-prometheus-stack-values.yaml`、`k8s/21-api-servicemonitor.yaml`、`scripts/lab3-experiment-c.sh`、`docs/diagrams/lab3-observability-architecture.svg`、`README.md`、`docs/lab3-report.md/.pdf` | `09d55ff` |
 
 ### 7.2 实验中遇到的主要问题与解决过程
 
@@ -328,3 +344,177 @@ spec:
 5. **Job 挂载 ConfigMap 缺失与 kind ARM64 镜像摘要兼容**
    - **现象**：实验 B 首次触发报告 Job 时因尚未创建 `venue-usage-report-sql` ConfigMap 导致挂载失败（在 KSM 指标中表现为 `failed=1`）；独立 kind 集群导入多架构镜像时出现摘要缺失提示。
    - **解决**：补齐 ConfigMap 后重试成功；导入 kind 时使用单架构 `linux/arm64` 镜像归档并通过 `kind load image-archive` 导入。
+
+---
+
+## 附录 Dashboard 的完整 PromQL
+
+查询编号与 Dashboard JSON 的 refId 对应。长表达式按空格换行。
+
+### 面板 1
+
+API 请求速率 · 按接口和状态码
+
+```promql
+# A {{uri}} · {{status}}
+sum by (uri, status) (rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])) > 0
+
+# B 总请求速率
+sum(rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m]))
+```
+
+### 面板 2
+
+API 请求速率 · 按 Pod
+
+```promql
+# A {{pod}}
+sum by (pod) (rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])) > 0
+```
+
+### 面板 3
+
+错误请求比例 · 4xx / 5xx
+
+```promql
+# A 4xx/5xx 合计
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*",
+status=~"4..|5.."}[5m])) or vector(0)) /
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])) > 0)
+
+# B 预约冲突 409
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*",
+status="409"}[5m])) or vector(0)) /
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])) > 0)
+
+# C 服务端 5xx
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking", uri!~"/actuator/.*",
+status=~"5.."}[5m])) or vector(0)) /
+(sum(rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])) > 0)
+```
+
+### 面板 4
+
+API 响应时间 · P95 与平均
+
+```promql
+# A {{uri}} P95
+histogram_quantile(0.95, sum by (le, uri)
+(rate(http_server_requests_seconds_bucket{namespace="venue-booking", uri!~"/actuator/.*"}[5m])))
+> 0
+
+# B 平均
+sum(rate(http_server_requests_seconds_sum{namespace="venue-booking", uri!~"/actuator/.*"}[5m]))
+/ clamp_min(sum(rate(http_server_requests_seconds_count{namespace="venue-booking",
+uri!~"/actuator/.*"}[5m])), 1e-9)
+```
+
+### 面板 5
+
+Pod CPU 使用
+
+```promql
+# A {{pod}}
+sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="venue-booking", container!="",
+container!="POD"}[5m])) or sum by (pod)
+(rate(container_cpu_usage_seconds_total{namespace="venue-booking", container="", pod!=""}[5m]))
+```
+
+### 面板 6
+
+Pod 内存使用
+
+```promql
+# A {{pod}}
+sum by (pod) (container_memory_working_set_bytes{namespace="venue-booking", container!="",
+container!="POD"}) or sum by (pod)
+(container_memory_working_set_bytes{namespace="venue-booking", container="", pod!=""})
+```
+
+### 面板 7
+
+Deployment / StatefulSet 副本
+
+```promql
+# A {{deployment}} 期望
+kube_deployment_spec_replicas{namespace="venue-booking"}
+
+# B {{deployment}} 可用
+kube_deployment_status_replicas_available{namespace="venue-booking"}
+
+# C {{statefulset}} 期望
+kube_statefulset_replicas{namespace="venue-booking"}
+
+# D {{statefulset}} 可用
+kube_statefulset_status_replicas_available{namespace="venue-booking"} or
+kube_statefulset_status_replicas_ready{namespace="venue-booking"}
+```
+
+### 面板 8
+
+Pod 重启次数
+
+```promql
+# A {{pod}}
+sum by (pod) (kube_pod_container_status_restarts_total{namespace="venue-booking"})
+```
+
+### 面板 9
+
+Job / CronJob 执行结果
+
+```promql
+# A 成功
+count(max by (namespace,job_name)
+(kube_job_complete{namespace="venue-booking",condition="true"}) == 1) or vector(0)
+
+# B 失败
+count(max by (namespace,job_name) (kube_job_failed{namespace="venue-booking",condition="true"})
+== 1) or vector(0)
+
+# C 运行中
+count(max by (namespace,job_name) (kube_job_status_active{namespace="venue-booking"}) > 0) or
+vector(0)
+
+# D 定时成功
+count((max by (namespace,job_name)
+(kube_job_complete{namespace="venue-booking",condition="true"}) == 1) and on(namespace,job_name)
+kube_job_owner{namespace="venue-booking",owner_kind="CronJob",owner_name="venue-usage-report-cron"})
+or vector(0)
+
+# E 定时失败
+count((max by (namespace,job_name) (kube_job_failed{namespace="venue-booking",condition="true"})
+== 1) and on(namespace,job_name)
+kube_job_owner{namespace="venue-booking",owner_kind="CronJob",owner_name="venue-usage-report-cron"})
+or vector(0)
+```
+
+### 面板 10
+
+CronJob 上次调度时间
+
+```promql
+# A {{cronjob}}
+kube_cronjob_status_last_schedule_time{namespace="venue-booking"} * 1000
+```
+
+### 面板 11
+
+DaemonSet 期望 / 就绪 / 节点数
+
+```promql
+# A {{daemonset}} 期望
+kube_daemonset_status_desired_number_scheduled{namespace="venue-booking"}
+
+# B {{daemonset}} 就绪
+kube_daemonset_status_number_ready{namespace="venue-booking"}
+
+# C 节点数
+count(kube_node_info)
+```

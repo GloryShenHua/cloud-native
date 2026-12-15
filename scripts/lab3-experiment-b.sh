@@ -6,14 +6,19 @@ NAMESPACE="${NAMESPACE:-venue-booking}"
 PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
 OUT="${OUT:-docs/lab3-experiment-b-$(date +%Y%m%d-%H%M%S).txt}"
 
-mkdir -p "$(dirname "$OUT")"
-
 for cmd in kubectl curl; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "缺少命令: $cmd" >&2
     exit 1
   fi
 done
+
+if ! curl --noproxy localhost,127.0.0.1 -fsS --max-time 5 "${PROM_URL}/-/ready" >/dev/null; then
+  echo "Prometheus 未就绪。请先按 README 转发 monitoring 中的 Prometheus Service。" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "$OUT")"
 
 {
   echo "# Lab 3 Experiment B evidence"
@@ -30,48 +35,45 @@ done
   echo "## 3. Pod 状态"
   kubectl -n "$NAMESPACE" get pods -o wide
   echo
+  echo "## 4. Job 与 CronJob 所有者"
+  kubectl -n "$NAMESPACE" get jobs \
+    -o 'custom-columns=JOB:.metadata.name,OWNER_KIND:.metadata.ownerReferences[0].kind,OWNER_NAME:.metadata.ownerReferences[0].name,CONDITION:.status.conditions[*].type'
 } > "$OUT"
 
 query() {
   local title="$1"
-  local expr="$2"
+  local expr="${2//__NAMESPACE__/$NAMESPACE}"
   {
     echo
     echo "## ${title}"
     echo "promql: ${expr}"
     echo "result:"
   } >> "$OUT"
-  if ! curl -fsS -G --max-time 10 \
+  if ! curl --noproxy localhost,127.0.0.1 -fsS -G --max-time 10 \
     --data-urlencode "query=${expr}" \
     "${PROM_URL}/api/v1/query" >> "$OUT" 2>> "$OUT"; then
-    echo "ERROR: Prometheus 查询失败，请确认已执行: kubectl port-forward -n monitoring svc/prometheus 9090:9090" >> "$OUT"
+    echo "Prometheus 查询失败（${title}），已采集的输出保存在 ${OUT}。" >&2
+    return 1
   fi
   echo >> "$OUT"
 }
 
-if curl -fsS --max-time 3 "${PROM_URL}/-/ready" >/dev/null 2>&1; then
-  query "Deployment api 期望副本" 'kube_deployment_spec_replicas{namespace="venue-booking",deployment="api"}'
-  query "Deployment api 可用副本" 'kube_deployment_status_replicas_available{namespace="venue-booking",deployment="api"}'
-  query "Deployment frontend 期望副本" 'kube_deployment_spec_replicas{namespace="venue-booking",deployment="frontend"}'
-  query "Deployment frontend 可用副本" 'kube_deployment_status_replicas_available{namespace="venue-booking",deployment="frontend"}'
-  query "StatefulSet database 期望副本" 'kube_statefulset_replicas{namespace="venue-booking",statefulset="database"}'
-  query "StatefulSet database 就绪副本" 'kube_statefulset_status_replicas_ready{namespace="venue-booking",statefulset="database"}'
-  query "DaemonSet 期望 Pod 数" 'kube_daemonset_status_desired_number_scheduled{namespace="venue-booking"}'
-  query "DaemonSet 就绪 Pod 数" 'kube_daemonset_status_number_ready{namespace="venue-booking"}'
-  query "集群节点数" 'count(kube_node_info)'
-  query "Job 成功数" 'sum(kube_job_status_succeeded{namespace="venue-booking"}) or vector(0)'
-  query "Job 失败数" 'sum(kube_job_status_failed{namespace="venue-booking"}) or vector(0)'
-  query "Job 运行中" 'sum(kube_job_status_active{namespace="venue-booking"}) or vector(0)'
-  query "CronJob 上次调度时间" 'kube_cronjob_status_last_schedule_time{namespace="venue-booking"}'
-  query "CronJob 活动数" 'kube_cronjob_status_active{namespace="venue-booking"}'
-  query "Pod 重启次数" 'sum by (pod) (kube_pod_container_status_restarts_total{namespace="venue-booking"})'
-else
-  {
-    echo
-    echo "## Prometheus 不可达"
-    echo "请先执行: kubectl port-forward -n monitoring svc/prometheus 9090:9090"
-    echo "然后重新运行: PROM_URL=http://127.0.0.1:9090 $0"
-  } >> "$OUT"
-fi
+query "Deployment 期望副本" 'kube_deployment_spec_replicas{namespace="__NAMESPACE__"}'
+query "Deployment 可用副本" 'kube_deployment_status_replicas_available{namespace="__NAMESPACE__"}'
+query "StatefulSet 期望副本" 'kube_statefulset_replicas{namespace="__NAMESPACE__"}'
+query "StatefulSet 可用副本" 'kube_statefulset_status_replicas_available{namespace="__NAMESPACE__"} or kube_statefulset_status_replicas_ready{namespace="__NAMESPACE__"}'
+query "StatefulSet 就绪副本" 'kube_statefulset_status_replicas_ready{namespace="__NAMESPACE__"}'
+query "DaemonSet 期望 Pod 数" 'kube_daemonset_status_desired_number_scheduled{namespace="__NAMESPACE__"}'
+query "DaemonSet 就绪 Pod 数" 'kube_daemonset_status_number_ready{namespace="__NAMESPACE__"}'
+query "集群节点数" 'count(kube_node_info)'
+query "Job 完成条件" 'kube_job_complete{namespace="__NAMESPACE__",condition="true"} == 1'
+query "Job 失败条件" 'kube_job_failed{namespace="__NAMESPACE__",condition="true"} == 1'
+query "Job 运行状态" 'kube_job_status_active{namespace="__NAMESPACE__"}'
+query "CronJob 生成的 Job" 'kube_job_owner{namespace="__NAMESPACE__",owner_kind="CronJob"}'
+query "CronJob 生成的成功 Job" '(kube_job_complete{namespace="__NAMESPACE__",condition="true"} == 1) and on(namespace,job_name) kube_job_owner{namespace="__NAMESPACE__",owner_kind="CronJob"}'
+query "CronJob 生成的失败 Job" '(kube_job_failed{namespace="__NAMESPACE__",condition="true"} == 1) and on(namespace,job_name) kube_job_owner{namespace="__NAMESPACE__",owner_kind="CronJob"}'
+query "CronJob 上次调度时间" 'kube_cronjob_status_last_schedule_time{namespace="__NAMESPACE__"}'
+query "CronJob 活动数" 'kube_cronjob_status_active{namespace="__NAMESPACE__"}'
+query "Pod 重启次数" 'sum by (pod) (kube_pod_container_status_restarts_total{namespace="__NAMESPACE__"})'
 
 echo "evidence written to ${OUT}"

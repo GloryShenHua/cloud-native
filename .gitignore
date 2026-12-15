@@ -16,3 +16,6 @@ k8s/*secret.yaml
 /云原生软件技术-Lab2-场地预约系统Kubernetes工作负载编排.pdf
 /云原生软件技术-Lab3-可观测性实践.pdf
 
+# Local diagrams and group presentation
+/docs/diagrams/
+/docs/场地预约系统小组汇报.pptx

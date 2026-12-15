@@ -217,7 +217,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "4xx/5xx 请求速率除以总请求速率；预约冲突 409 也会进入 4xx。",
+      "description": "4xx/5xx 合计、预约冲突 409 与服务端 5xx 使用同一业务请求速率作分母。空闲时留空。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -299,11 +299,35 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\", status=~\"4..|5..\"}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\"}[5m])), 1e-9)",
+          "expr": "(sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\", status=~\"4..|5..\"}[5m])) or vector(0)) / (sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\"}[5m])) > 0)",
           "instant": false,
-          "legendFormat": "4xx/5xx 比例",
+          "legendFormat": "4xx/5xx 合计",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\", status=\"409\"}[5m])) or vector(0)) / (sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "预约冲突 409",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\", status=~\"5..\"}[5m])) or vector(0)) / (sum(rate(http_server_requests_seconds_count{namespace=\"venue-booking\", uri!~\"/actuator/.*\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "服务端 5xx",
+          "range": true,
+          "refId": "C"
         }
       ],
       "title": "错误请求比例 · 4xx / 5xx",
@@ -617,7 +641,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "期望副本数来自 spec，可用/就绪来自 status；对应 Lab 2 的 frontend、api 和 database。",
+      "description": "期望副本数来自 spec，可用副本数来自 status。旧版 kube-state-metrics 缺少 StatefulSet 可用副本指标时使用就绪副本数。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -709,9 +733,9 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "kube_statefulset_status_replicas_ready{namespace=\"venue-booking\"}",
+          "expr": "kube_statefulset_status_replicas_available{namespace=\"venue-booking\"} or kube_statefulset_status_replicas_ready{namespace=\"venue-booking\"}",
           "instant": true,
-          "legendFormat": "{{statefulset}} 就绪",
+          "legendFormat": "{{statefulset}} 可用",
           "range": false,
           "refId": "D"
         }
@@ -810,7 +834,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "kube-state-metrics 的 Job 状态；手动 Job 和 CronJob 生成的 Job 都会计入。",
+      "description": "按 Complete、Failed 条件统计当前保留的 Job。定时结果只统计场地利用率 CronJob 创建的 Job。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -837,7 +861,7 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 8,
+        "w": 10,
         "x": 0,
         "y": 29
       },
@@ -866,7 +890,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(kube_job_status_succeeded{namespace=\"venue-booking\"}) or vector(0)",
+          "expr": "count(max by (namespace,job_name) (kube_job_complete{namespace=\"venue-booking\",condition=\"true\"}) == 1) or vector(0)",
           "instant": true,
           "legendFormat": "成功",
           "range": false,
@@ -878,7 +902,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(kube_job_status_failed{namespace=\"venue-booking\"}) or vector(0)",
+          "expr": "count(max by (namespace,job_name) (kube_job_failed{namespace=\"venue-booking\",condition=\"true\"}) == 1) or vector(0)",
           "instant": true,
           "legendFormat": "失败",
           "range": false,
@@ -890,14 +914,38 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(kube_job_status_active{namespace=\"venue-booking\"}) or vector(0)",
+          "expr": "count(max by (namespace,job_name) (kube_job_status_active{namespace=\"venue-booking\"}) > 0) or vector(0)",
           "instant": true,
           "legendFormat": "运行中",
           "range": false,
           "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((max by (namespace,job_name) (kube_job_complete{namespace=\"venue-booking\",condition=\"true\"}) == 1) and on(namespace,job_name) kube_job_owner{namespace=\"venue-booking\",owner_kind=\"CronJob\",owner_name=\"venue-usage-report-cron\"}) or vector(0)",
+          "instant": true,
+          "legendFormat": "定时成功",
+          "range": false,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((max by (namespace,job_name) (kube_job_failed{namespace=\"venue-booking\",condition=\"true\"}) == 1) and on(namespace,job_name) kube_job_owner{namespace=\"venue-booking\",owner_kind=\"CronJob\",owner_name=\"venue-usage-report-cron\"}) or vector(0)",
+          "instant": true,
+          "legendFormat": "定时失败",
+          "range": false,
+          "refId": "E"
         }
       ],
-      "title": "Job 成功 / 失败 / 运行中",
+      "title": "Job / CronJob 执行结果",
       "type": "stat"
     },
     {
@@ -932,8 +980,8 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 8,
-        "x": 8,
+        "w": 7,
+        "x": 10,
         "y": 29
       },
       "id": 10,
@@ -1003,8 +1051,8 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 8,
-        "x": 16,
+        "w": 7,
+        "x": 17,
         "y": 29
       },
       "id": 11,

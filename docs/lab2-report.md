@@ -72,8 +72,6 @@ secret/booking-secret   Opaque   2      5m30s
 | 镜像 | API 和前端从当前源码构建，按 `linux/arm64` 保存并通过 `kind load image-archive` 导入两个节点，使用清单中的镜像标签。数据库、报告和巡检使用 `postgres:17-alpine` 与 `busybox:1.36` |
 | 访问 | 宿主机通过 `31080:80` 端口转发，从 kind 的 Docker 网络直接访问节点端口 `30080`。API 和数据库通过内部 Service 访问 |
 
-集群版本、节点与最终命名空间资源均有命令输出记录。[集成验证记录](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-integration-verification.txt)
-
 ---
 
 ## 2. Lab 2 系统架构与组件设计
@@ -125,8 +123,8 @@ secret/booking-secret   Opaque   2      5m30s
 
 4. **`ConfigMap` 与 `Secret` 的内容边界与引用方式**
    - **内容边界**：
-     - `booking-config` 存放数据库地址、端口、服务端转发策略、CORS 和日志格式等非敏感设置。`venue-usage-report-sql` 由仓库内的 SQL 文件生成。[公共配置](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/01-configmap.yaml)
-     - `Secret`（模板见 [`k8s/02-secret.example.yaml`](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/02-secret.example.yaml)）专门存放**敏感凭据**：`DB_USERNAME` 与 `DB_PASSWORD`。真实的 `k8s/02-secret.yaml` 被列入 `.gitignore`，不进入版本控制。
+     - `booking-config` 存放数据库地址、端口、服务端转发策略、CORS 和日志格式等非敏感设置。`venue-usage-report-sql` 由仓库内的 SQL 文件生成。
+     - `Secret`（模板见 [`k8s/02-secret.example.yaml`]）专门存放**敏感凭据**：`DB_USERNAME` 与 `DB_PASSWORD`。真实的 `k8s/02-secret.yaml` 被列入 `.gitignore`，不进入版本控制。
    - **引用方式**：
      - `database` Pod 用 `configMapKeyRef` 和 `secretKeyRef` 将配置映射到 PostgreSQL 所需的环境变量。
      - API 和报告 Job 使用 `envFrom` 注入 `booking-config` 与 `booking-secret`。报告 Pod 通过只读文件挂载统计 SQL。前端只接收 API 路由配置。
@@ -311,8 +309,6 @@ $ kubectl -n venue-booking logs -l app=node-api-healthcheck --tail=10 --prefix
 
 **验证结论**：前端 `Deployment` 的 2 个副本均处于 `Running`，`frontend` `Service` 通过 `NodePort 30080` 暴露，`/healthz`、`/config.js`、`/api/venues` 和 SPA 首页均正常；业务接口经 Nginx 代理完成了场地查询、创建场地、创建预约、冲突校验、查询预约和取消预约的完整流程。`node-api-healthcheck` 在单节点集群的 `desiredNumberScheduled` 与 `numberReady` 均为 1，巡检日志持续输出节点名、Pod 名和 `status=UP`，满足“每个节点运行一个副本”的 DaemonSet 要求。
 
-完整命令输出见 [lab2-frontend-verification.txt](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-frontend-verification.txt) 与 [lab2-frontend-api-flow.txt](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-frontend-api-flow.txt)。
-
 ---
 
 ### 3.4 一次性报告 `Job` 与定时报告 `CronJob` 验证
@@ -323,8 +319,6 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
 
 每天在北京时间 02:00 执行一次，汇总已结束的前一自然日。当前清单采用这一周期，实验可临时使用每分钟调度。`concurrencyPolicy: Forbid` 会在同一个 CronJob 的上一轮仍运行时跳过该次调度。报告表以 Job UID 为主键，`ON CONFLICT DO NOTHING` 保证同一 Job 重试时保留首次成功写入的结果。手动和定时 Job 使用各自的 UID，并行执行时分别保存报告，即使统计区间相同也可以按任务追踪结果。
 
-部署、手动触发和查询命令见 [Kubernetes 部署说明](https://github.com/GloryShenHua/cloud-native/blob/main/k8s/README.md#34-场地利用率报告)。
-
 **验证环境与数据。** 在本地单节点 kind 集群（Kubernetes `v1.35.0`，PostgreSQL 17）部署数据库和重新构建的 API 镜像。给同一个测试场地写入 11 月 6 日的一条 60 分钟有效预约、11 月 7 日的一条 30 分钟有效预约和一条 120 分钟已取消预约，以及 11 月 8 日的一条 120 分钟有效预约。其余 3 个场地没有预约。
 
 | 实际 Job 名称 | 用例 | 开始时间（北京时间）与终态 | PostgreSQL 报告行数 | 场地统计 |
@@ -333,7 +327,7 @@ API 启动时由 Flyway `V3` 创建 `venue_usage_reports`。手动 Job 和定时
 | `venue-usage-report-invalid` | 手动传入反向日期，验证错误处理 | 2026-11-08 11:50:50 开始，因 `valid_venue_usage_report_dates` 约束而 `Failed` | 0 | 未生成报告，符合失败用例预期 |
 | `venue-usage-report-cron-29901831` | CronJob 控制器自动触发，统计北京时间前一日 11 月 7 日 | 2026-11-08 11:51:00 开始，11:51:02 `Complete` | 1 | 测试场地 1 次、1800 秒。其余 3 个场地均为 0 次、0 秒 |
 
-前两个名称由启动脚本的调用者指定。第三个名称由控制器用 CronJob 名和计划触发时间生成。成功的 Job 在 `venue_usage_reports` 保存一条报告，`venue_totals` 包含每个场地的统计。零预约场地在报告中显示为 0 次、0 秒。查询某个 Job 时，使用当次集群里实际运行的名称。[Kubernetes v1.35 Job 命名逻辑](https://github.com/kubernetes/kubernetes/blob/v1.35.0/pkg/controller/cronjob/cronjob_controllerv2.go#L626-L628)
+前两个名称由启动脚本的调用者指定。第三个名称由控制器用 CronJob 名和计划触发时间生成。成功的 Job 在 `venue_usage_reports` 保存一条报告，`venue_totals` 包含每个场地的统计。零预约场地在报告中显示为 0 次、0 秒。查询某个 Job 时，使用当次集群里实际运行的名称。
 
 把 CronJob 临时改为 `* * * * *` 后，自动生成的 Job 的 `ownerReferences` 为 `CronJob/venue-usage-report-cron`。结束后恢复 `0 2 * * *`。用手动 Job 的同一 UID 重跑 SQL 得到 `INSERT 0 0`，查询仍只有一份报告，生成时间也与首次写入一致。
 
@@ -385,8 +379,6 @@ cron|1
 
 保存本次输出后，在专用集群中重建测试命名空间，按 README 从空环境部署。三个初始场地的空预约报告为 3 个场地、0 次预约、累计 0 秒。随后从 kind 的 Docker 网络直接访问工作节点 `172.24.0.2:30080`，带 `Origin` 跑完同一套场地和预约用例。
 
-命令、Job 条件、数据库查询与节点日志见 [集成验证记录](https://github.com/GloryShenHua/cloud-native/blob/main/docs/lab2-integration-verification.txt)。
-
 ---
 
 ## 4. 小组分工与问题解决
@@ -415,7 +407,7 @@ cron|1
    - **原因**：Docker Desktop 的 Kubernetes（kind 模式）使用独立的 containerd 镜像存储，不会自动看到 `docker build` 生成的镜像；该模式也不会把 NodePort 映射到宿主机。
    - **解决**：用 `docker save` 导出镜像，通过临时特权 Pod 挂载节点根目录后执行 `ctr -n k8s.io images import` 导入节点；访问前端时使用 `kubectl port-forward -n venue-booking service/frontend 30080:80`，并保持 30080 与 `booking-config` 的 CORS 白名单一致。Colima/K3s 环境与宿主机 Docker 共享镜像存储，不需要这两步。
 5. **Kubernetes 下非默认端口的浏览器表单返回 403**
-   - 复验用本地端口 `31080` 访问前端，页面和 GET 可用，但带同源 `Origin` 的 POST 被拒绝。Nginx 需要保留请求的完整 `Host`，而 Kubernetes 下 Spring Boot 默认的转发处理会依据 `X-Forwarded-Proto` 重置 Tomcat 的请求端口。[Nginx 请求头转发](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header) · [Spring Boot 转发策略](https://docs.spring.io/spring-boot/3.5/how-to/webserver.html#howto.webserver.use-behind-a-proxy-server) · [Tomcat Remote IP Valve](https://tomcat.apache.org/tomcat-10.1-doc/config/valve.html#Remote_IP_Valve)
+   - 复验用本地端口 `31080` 访问前端，页面和 GET 可用，但带同源 `Origin` 的 POST 被拒绝。Nginx 需要保留请求的完整 `Host`，而 Kubernetes 下 Spring Boot 默认的转发处理会依据 `X-Forwarded-Proto` 重置 Tomcat 的请求端口。
    - Nginx 改为传递 `$http_host`，HTTP 实验清单显式设置 `SERVER_FORWARD_HEADERS_STRATEGY=none`。再次通过 `31080` 运行带浏览器 `Origin` 的完整预约流程，表单提交通过。
 
 ## 5. 备注
